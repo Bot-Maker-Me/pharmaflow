@@ -42,12 +42,16 @@ import configparser
 import datetime as dt
 import decimal
 import gzip
+import hashlib
 import io
 import json
 import logging
 import logging.handlers
+import os
 import re
+import py_compile
 import secrets
+import subprocess
 import socket
 import sqlite3
 import sys
@@ -77,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.3.0"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.0"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -207,6 +211,7 @@ class AgentConfig:
         self.mode: str = cp.get("Agent", "MODE", fallback="SHADOW").strip().upper()
         self.poll_interval: int = cp.getint("Agent", "POLL_INTERVAL_SEC", fallback=DEFAULT_POLL_INTERVAL)
         self.agent_version: str = cp.get("Agent", "AGENT_VERSION", fallback="1.1.0")
+        self.auto_update: bool = cp.getboolean("Agent", "AUTO_UPDATE", fallback=True)     # fetch new agent code from the cloud
         # Same value on every PC of one pharmacy: all PCs that read the same Kroll DB
         # then de-duplicate to a single row per prescription in the cloud.
         self.store_id: str = cp.get("Agent", "STORE_ID", fallback="default").strip() or "default"
@@ -2283,6 +2288,81 @@ class Learner:
 # Main agent
 # ---------------------------------------------------------------------------
 
+UPDATE_EVERY_SEC = 600
+PENDING_UPDATE = BASE_DIR / "update_pending.json"
+
+
+def _ver_tuple(v: str) -> Tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4]) or (0,)
+
+
+def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> bool:
+    """Ask the cloud for a newer flow.py. If there is one: verify it, test-start it, swap it in. True = restart needed."""
+    me = Path(__file__).resolve()
+    mine = me.read_bytes()
+    try:
+        resp = cloud.session.get(cloud._sibling("agent-update"), timeout=60,
+                                 params={"sha": hashlib.sha256(mine).hexdigest(), "version": AGENT_CODE_VERSION, "store_id": cfg.store_id})
+    except requests.RequestException as exc:
+        log.info("Update check skipped (cloud unreachable): %s", exc)
+        return False
+    if resp.status_code != 200:
+        log.info("Update check: HTTP %s", resp.status_code)
+        return False
+    data = resp.json()
+    if not data.get("update"):
+        return False
+    new = base64.b64decode(data.get("content_b64") or "")
+    if hashlib.sha256(new).hexdigest() != data.get("sha") or len(new) < 50_000 or b"AGENT_CODE_VERSION" not in new:
+        log.warning("Update rejected: the download is damaged (checksum/size mismatch)")
+        return False
+    m = re.search(rb'AGENT_CODE_VERSION\s*=\s*"([\d.]+)"', new)
+    new_ver = m.group(1).decode() if m else "0"
+    if _ver_tuple(new_ver) < _ver_tuple(AGENT_CODE_VERSION):
+        return False
+    staged = BASE_DIR / "flow.new.py"
+    staged.write_bytes(new)
+    try:
+        py_compile.compile(str(staged), doraise=True)
+        chk = subprocess.run([sys.executable, str(staged), "--selfcheck"], cwd=str(BASE_DIR), capture_output=True, text=True, timeout=120)
+        if chk.returncode != 0:
+            raise RuntimeError(f"self-check failed: {(chk.stdout + chk.stderr).strip()[-300:]}")
+    except Exception as exc:  # noqa: BLE001
+        log.error("Update to %s rejected, staying on %s: %s", new_ver, AGENT_CODE_VERSION, exc)
+        staged.unlink(missing_ok=True)
+        return False
+    (BASE_DIR / "flow.prev.py").write_bytes(mine)
+    PENDING_UPDATE.write_text(json.dumps({"from": AGENT_CODE_VERSION, "to": new_ver, "boots": 0}))
+    os.replace(staged, me)
+    log.info("Agent updated %s -> %s. Restarting in a moment.", AGENT_CODE_VERSION, new_ver)
+    if sys.platform == "win32":
+        try:                                                  # backup restart in case Task Scheduler does not restart a clean exit
+            subprocess.Popen('cmd /c timeout /t 20 /nobreak >nul & schtasks /run /tn "PharmFlow Agent"', shell=True,
+                             creationflags=0x00000008 | 0x00000200, close_fds=True)
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
+def update_guard(log: logging.Logger) -> bool:
+    """On start after an update: if the new code was started 3 times without ever running healthy for 3 minutes, go back. True = restart."""
+    if not PENDING_UPDATE.exists():
+        return False
+    try:
+        info = json.loads(PENDING_UPDATE.read_text())
+    except Exception:  # noqa: BLE001
+        PENDING_UPDATE.unlink(missing_ok=True)
+        return False
+    info["boots"] = int(info.get("boots", 0)) + 1
+    if info["boots"] >= 3 and (BASE_DIR / "flow.prev.py").exists():
+        os.replace(BASE_DIR / "flow.prev.py", Path(__file__).resolve())
+        PENDING_UPDATE.unlink(missing_ok=True)
+        log.error("Version %s did not start cleanly: went back to %s", info.get("to"), info.get("from"))
+        return True
+    PENDING_UPDATE.write_text(json.dumps(info))
+    return False
+
+
 class PharmFlowAgent:
     def __init__(self, cfg: AgentConfig):
         self.cfg = cfg
@@ -2752,7 +2832,24 @@ class PharmFlowAgent:
                 self.apply_start_mode()
             except Exception as exc:  # DB down at boot: the loop retries normally, baseline is retried next start
                 self.log.error("Could not set the start baseline yet: %s", exc)
+            if update_guard(self.log):
+                raise SystemExit(3)
+            t_start = time.monotonic()
+            next_update = t_start + 60
             while self._running:
+                if PENDING_UPDATE.exists() and time.monotonic() - t_start > 180:
+                    PENDING_UPDATE.unlink(missing_ok=True)
+                    (BASE_DIR / "flow.prev.py").unlink(missing_ok=True)
+                    self.log.info("New agent version %s is running fine", AGENT_CODE_VERSION)
+                if self.cfg.auto_update and self.cfg.cloud_enabled and time.monotonic() >= next_update:
+                    next_update = time.monotonic() + UPDATE_EVERY_SEC
+                    try:
+                        if self_update(self.cfg, self.cloud, self.log):
+                            raise SystemExit(3)
+                    except SystemExit:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        self.log.warning("Self-update failed: %s", exc)
                 started = time.monotonic()
                 fetched = self.run_once()
                 if fetched >= BATCH_SIZE:
@@ -3571,6 +3668,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "print yes/no results only (no names), then exit")
     parser.add_argument("--pending-test", action="store_true",
                         help="count inbound faxes by processed/pending markers (no patient data) and exit")
+    parser.add_argument("--selfcheck", action="store_true", help="load the code and config, print OK and exit (used to test a downloaded update)")
     parser.add_argument("--sig-test", action="store_true",
                         help="read the newest 30k finished Rx sigs, print how many were read, the most common sig patterns (digits as #) and the learned style, then exit (no patient data)")
     parser.add_argument("--drug-test", nargs="+", metavar="TEXT",
@@ -3587,6 +3685,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as exc:
         print(f"FATAL config error: {exc}", file=sys.stderr)
         return 1
+
+    if args.selfcheck:
+        print(f"SELFCHECK OK version={AGENT_CODE_VERSION}")
+        return 0
 
     if args.sig_test:
         logger = setup_logging(cfg.agent_version)
