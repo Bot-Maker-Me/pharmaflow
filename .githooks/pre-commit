@@ -1,4 +1,6 @@
 #!/bin/sh
+# Raise AGENT_CODE_VERSION / VERSION when the agent or helper code changed (the cloud only sends newer versions).
+(python3 scripts/bump-versions.py || python scripts/bump-versions.py) 1>&2
 # Keep the auto-generated section of CLAUDE.md current in every commit.
 (python3 scripts/update-claude-md.py || python scripts/update-claude-md.py) >/dev/null 2>&1
 git add CLAUDE.md 2>/dev/null
