@@ -230,7 +230,7 @@ export function MedicationCard({
             <span className="flex flex-wrap items-center gap-1.5">
               <span className="uppercase tracking-wide text-muted-foreground">Sent to PMS as</span>
               <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-foreground">
-                {toPmsSig(medication.sig) || "—"}
+                {toPmsSig(medication.sig, { drug: medication.drug_name }) || "—"}
               </span>
             </span>
           }

@@ -1,0 +1,44 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { normalizeSig } from "./sig.ts";
+
+const cases = [
+  ["TAKE 1 TABLET DAILY LU=458", "1 TAB PO OD LU=458"],
+  ["3 TABLETS AT 8 P.M. for 1 year", "3 TAB PO OD AT 8PM"],
+  ["1 tab po bid prn pain", "1 TAB PO BID PRN PAIN"],
+  ["Take 1 capsule by mouth three times daily for 10 days", "1 CAP PO TID X 10D"],
+  ["TAKE 1 TABLET 1 time daily for 1 year", "1 TAB PO OD"],
+  ["one cap 2 times a day", "1 CAP PO BID"],
+  ["2 sprays each nostril od", "2 SPRAYS EACH NOSTRIL OD"],
+  ["1 tab po qhs", "1 TAB PO QHS"],
+  ["1 tab q4-6h prn", "1 TAB PO Q4-6H PRN"],
+  ["Inject 10 units subcutaneously at bedtime", "INJECT 10 UNITS SC QHS"],
+  ["Apply to affected area twice daily", "APPLY TO AFFECTED AREA BID"],
+  ["1 tab p.o. q.d.", "1 TAB PO OD"],
+  ["2 tabs every 8 hours with food", "2 TAB PO Q8H WITH FOOD"],
+  ["take 1 tablet every morning", "1 TAB PO QAM"],
+  ["1 tablet once weekly", "1 TAB PO ONCE WEEKLY"],
+];
+for (const [raw, want] of cases) test(raw, () => assert.equal(normalizeSig(raw).sig, want));
+
+test("pharmacist note is split off", () => {
+  const r = normalizeSig("TAKE 1 TABLET 1 time daily for 1 year Instructions for Pharmacy: (stop ozempic)");
+  assert.equal(r.sig, "1 TAB PO OD");
+  assert.equal(r.note, "STOP OZEMPIC");
+  assert.deepEqual(r.dropped, ["for 1 year"]);
+});
+test("daily is only assumed from a clock time, with a warning", () => {
+  assert.ok(normalizeSig("3 tablets at 8 pm").warnings.some((w) => /assumed/.test(w)));
+});
+test("unknown words are kept and flagged", () => {
+  const r = normalizeSig("take 1 tablet daily until the swelling goes down");
+  assert.equal(r.confident, false);
+  assert.match(r.sig, /SWELLING/);
+});
+test("empty / no frequency is not confident", () => {
+  assert.equal(normalizeSig("").confident, false);
+  assert.equal(normalizeSig("1 tab").confident, false);
+});
+test("dose unit from the drug name when the sig has none", () => {
+  assert.equal(normalizeSig("1 daily", { drug: "Metformin 500 mg tablet" }).sig, "1 TAB PO OD");
+});

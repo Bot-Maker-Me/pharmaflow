@@ -162,7 +162,7 @@ export function PushDialog({
         {script && script.medications.length ? (
           <p className="text-[11px] text-muted-foreground">
             sig_text is sent in PMS Latin abbreviation form:{" "}
-            <span className="font-mono text-foreground">{toPmsSig(script.medications[0].sig)}</span>{" "}
+            <span className="font-mono text-foreground">{toPmsSig(script.medications[0].sig, { drug: script.medications[0].drug_name })}</span>{" "}
             (from “{script.medications[0].sig}”).
           </p>
         ) : null}

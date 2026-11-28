@@ -46,7 +46,7 @@ const STEPS: StepDef[] = [
     id: "sig",
     title: "4. Sig",
     hint: "First click the Sig box in Kroll, then press this. It pastes the sig into that box.",
-    value: (s) => toPmsSig(s.medications[0]?.sig ?? ""),
+    value: (s) => toPmsSig(s.medications[0]?.sig ?? "", { drug: s.medications[0]?.drug_name }),
   },
   {
     id: "qty",

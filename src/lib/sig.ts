@@ -7,74 +7,151 @@
  * order and produce the `sig_text` value in the helper payload contract.
  */
 
-/** Ordered [pattern, replacement] pairs applied to the plain-English sig. */
-const RULES: Array<[RegExp, string]> = [
-  // Strip the leading verb - PMS sig fields start at the dose.
-  [/\b(please\s+)?take\b/gi, ""],
-  [/\binhale\b/gi, "INH"],
-  [/\bapply\b/gi, "APPLY"],
+export interface NormalizedSig {
+  /** The sig as it should be typed into the PMS, e.g. "1 TAB PO BID X 10D". */
+  sig: string;
+  /** Text the prescriber wrote for the pharmacist ("Instructions for Pharmacy: ...") - not part of the sig. */
+  note: string;
+  /** Parts left out on purpose (prescription duration such as "for 1 year"), shown to staff. */
+  dropped: string[];
+  /** Things worth a second look (daily assumed from a clock time, words that could not be converted). */
+  warnings: string[];
+  /** False when some words could not be understood: staff must read the sig. */
+  confident: boolean;
+}
 
-  // Dosage forms
-  [/\bcapsules?\b/gi, "CAP"],
-  [/\btablets?\b/gi, "TAB"],
-  [/\bsuppositor(?:y|ies)\b/gi, "SUPP"],
-  [/\bpatches?\b/gi, "PATCH"],
-  [/\bsachets?\b/gi, "SACH"],
-  [/\bpuffs?\b/gi, "PUFF"],
-  [/\bdrops?\b/gi, "GTT"],
-  [/\binhaler\b/gi, "INH"],
-  [/\bcream\b/gi, "CRM"],
-  [/\bointment\b/gi, "OINT"],
+const WORD_NUM: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", half: "1/2" };
+const FILLER = new Set(["take", "takes", "use", "give", "administer", "swallow", "please", "the", "a", "an", "of", "each", "time", "every", "and", "then", "to", "in", "into", "on", "at", "by", "with", "for", "is", "per", "as", "directed", "orally", "oral", "mouth", "daily", "day", "times", "x"]);
 
-  // Routes
-  [/\bby mouth\b/gi, "PO"],
-  [/\borally\b/gi, "PO"],
-  [/\bsubcutaneously\b/gi, "SC"],
-  [/\bby injection\b/gi, "INJ"],
-  [/\btopically\b/gi, "TOP"],
-  [/\bto the affected area\b/gi, "TOP"],
-  [/\ba thin layer\b/gi, ""],
-  [/\binto (?:the )?(?:affected )?eye\(s\)\b/gi, "OU"],
-  [/\binto (?:the )?(?:affected )?ear\(s\)\b/gi, "AU"],
+/**
+ * Turn what the prescriber wrote ("Take 3 TABLETS at 8 P.M. for 1 year", "1 tab po qd", "one cap 2 times a day") into the
+ * short pharmacy form the PMS expects ("3 TAB PO OD AT 8PM", "1 TAB PO OD", "1 CAP PO BID"). Only wording is changed:
+ * numbers and frequencies are carried over as written. Anything that can't be understood is kept at the end and marks
+ * the result as not confident.
+ */
+export function normalizeSig(raw: string, hint: { drug?: string } = {}): NormalizedSig {
+  const out: NormalizedSig = { sig: "", note: "", dropped: [], warnings: [], confident: true };
+  let t = ` ${String(raw ?? "")} `;
+  if (!t.trim()) return { ...out, confident: false };
 
-  // Frequency
-  [/\bfour times daily\b/gi, "QID"],
-  [/\bthree times daily\b/gi, "TID"],
-  [/\btwice daily\b/gi, "BID"],
-  [/\bonce daily\b/gi, "OD"],
-  [/\bevery (\d+)\s*(?:-|to)\s*(\d+) hours\b/gi, "Q$1-$2H"],
-  [/\bevery (\d+) hours\b/gi, "Q$1H"],
-  [/\bevery (\d+) days\b/gi, "Q$1D"],
-  [/\bat bedtime\b/gi, "QHS"],
-  [/\bin the morning\b/gi, "QAM"],
-  [/\bas needed\b/gi, "PRN"],
-  [/\bwith meals\b/gi, "C MEALS"],
-  [/\bafter meals\b/gi, "PC"],
-  [/\bbefore meals\b/gi, "AC"],
-  [/\bbefore breakfast\b/gi, "AC BREAKFAST"],
-  [/\bdaily\b/gi, "OD"],
+  // 1. the prescriber's note to the pharmacist is not part of the sig
+  const noteM = t.match(/\b(?:instructions?\s+for\s+(?:the\s+)?pharmac(?:y|ist)|note\s+to\s+pharmac(?:y|ist))\s*[:\-]?\s*(.*)$/i);
+  if (noteM) {
+    out.note = noteM[1].replace(/^[\s(]+|[\s)]+$/g, "").toUpperCase();
+    t = t.slice(0, noteM.index) + " ";
+  }
+  // 2. LU / ODB codes are kept exactly as they are
+  let lu = "";
+  t = t.replace(/[(\[]?\s*\bLU\s*[:=]?\s*(?:CODE\s*[:=]?\s*)?\d+\s*[)\]]?/i, (m) => { lu = m.replace(/[()\[\]]/g, "").trim().toUpperCase(); return " "; });
 
-  // Duration
-  [/\bfor (\d+) days?\b/gi, "X $1D"],
-  [/\bfor (\d+) weeks?\b/gi, "X $1W"],
-  [/\bfor (\d+) months?\b/gi, "X $1M"],
+  t = t.toLowerCase()
+    .replace(/\b((?:[a-z]\.){2,4})/g, (m) => m.replace(/\./g, ""))        // p.o. b.i.d. p.m.
+    .replace(/[,;]+/g, " ")
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/g, (m) => WORD_NUM[m])
+    .replace(/\b(\d+)\s*(?:and|&)\s*(?:a\s+)?half\b/g, "$1.5").replace(/\bhalf\b/g, "1/2");
 
-  // Cleanup
-  [/\bshortness of breath\b/gi, "SOB"],
-  [/\s{2,}/g, " "],
-];
+  const take = (re: RegExp): RegExpMatchArray | null => {
+    const m = t.match(re);
+    if (m) t = t.replace(re, " ");
+    return m;
+  };
 
-/** Convert plain-English directions into a compact PMS sig string. */
-export function toPmsSig(sig: string): string {
-  let result = ` ${sig} `;
-  RULES.forEach(([pattern, replacement]) => {
-    result = result.replace(pattern, replacement);
-  });
-  return result
-    .replace(/\s*([,.;])\s*/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim()
-    .toUpperCase();
+  // 3. duration: days / weeks stay (X 10D), months / years are the length of the prescription, not the sig
+  let dur = "";
+  const dm = take(/\b(?:for|x)\s*(\d+)\s*(day|days|d|week|weeks|wk|wks|w|month|months|mo|year|years|yr|yrs)\b/);
+  if (dm) {
+    const u = dm[2][0];
+    if (u === "d" || u === "w") dur = `X ${dm[1]}${u.toUpperCase()}`;
+    else out.dropped.push(`for ${dm[1]} ${dm[2]}`);
+  }
+
+  // 4. frequency
+  let freq = "";
+  let m: RegExpMatchArray | null;
+  if ((m = take(/\bevery\s*(\d+)\s*(?:-|to)\s*(\d+)\s*(?:hours?|hrs?|h)\b|\bq\s*(\d+)\s*-\s*(\d+)\s*h\b/))) freq = `Q${m[1] ?? m[3]}-${m[2] ?? m[4]}H`;
+  else if ((m = take(/\bevery\s*(\d+)\s*(?:hours?|hrs?|h)\b|\bq\s*(\d+)\s*h\b/))) freq = `Q${m[1] ?? m[2]}H`;
+  else if ((m = take(/\bevery\s*(\d+)\s*days?\b/))) freq = `Q${m[1]}D`;
+  else if (take(/\bevery other day\b|\bqod\b/)) freq = "EVERY OTHER DAY";
+  else if (take(/\b(?:once\s+(?:a|per)?\s*week(?:ly)?|weekly|every week|once weekly)\b/)) freq = "ONCE WEEKLY";
+  else if ((m = take(/\b(\d)\s*(?:times?|x)\s*(?:a|per|each)?\s*day\b|\b(\d)\s*(?:times?|x)\s*daily\b/))) {
+    const n = Number(m[1] ?? m[2]);
+    freq = n === 1 ? "OD" : n === 2 ? "BID" : n === 3 ? "TID" : n === 4 ? "QID" : `${n} TIMES DAILY`;
+  } else if (take(/\b(?:four times (?:a day|daily)|qid|q\.?i\.?d)\b/)) freq = "QID";
+  else if (take(/\b(?:three times (?:a day|daily)|thrice daily|tid)\b/)) freq = "TID";
+  else if (take(/\b(?:twice (?:a|per)?\s*day|twice daily|bid)\b/)) freq = "BID";
+  else if (take(/\b(?:once (?:a|per)?\s*day|once daily|every day|everyday|daily|qd|od)\b/)) freq = "OD";
+
+  // 5. time of day
+  let when = "";
+  if (take(/\b(?:at\s+bed\s*time|bed\s*time|qhs|hs|at night|nightly|every night)\b/)) when = "QHS";
+  else if (take(/\b(?:every morning|in the morning|each morning|qam|in am)\b/)) when = "QAM";
+  else if (take(/\b(?:every evening|in the evening|each evening|qpm|in pm)\b/)) when = "QPM";
+  else if ((m = take(/\bat\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/))) {
+    when = `AT ${m[1]}${m[2] ? ":" + m[2] : ""}${m[3].toUpperCase()}`;
+    if (!freq) { freq = "OD"; out.warnings.push(`Once daily assumed from "${m[0].trim()}" - the fax gives no frequency`); }
+  }
+  if (when === "QHS" || when === "QAM" || when === "QPM") { if (freq === "OD") freq = ""; }
+
+  // 6. as needed, meals
+  let prn = false;
+  if (take(/\b(?:as needed|when needed|if needed|if required|as required|prn)\b/)) prn = true;
+  let meal = "";
+  if (take(/\b(?:with (?:food|meals?)|c\s*meals)\b/)) meal = "WITH FOOD";
+  else if (take(/\b(?:after meals?|pc)\b/)) meal = "PC";
+  else if (take(/\b(?:before meals?|ac)\b/)) meal = "AC";
+  else if (take(/\bon an empty stomach\b/)) meal = "ON EMPTY STOMACH";
+
+  // 7. route / site
+  let route = "";
+  if (take(/\b(?:sublingually|sublingual|under the tongue|sl)\b/)) route = "SL";
+  else if (take(/\b(?:subcutaneously|subcutaneous|under the skin|sc|subcut)\b/)) route = "SC";
+  else if (take(/\b(?:by mouth|orally|oral|po|per os)\b/)) route = "PO";
+  let site = "";
+  if (take(/\b(?:into |in |to )?(?:each|both|ea) nostrils?\b/)) site = "EACH NOSTRIL";
+  else if (take(/\b(?:into |in |to )?(?:each|both|ea|ou) eyes?\b|\bou\b/)) site = "BOTH EYES";
+  else if (take(/\b(?:into |in |to )?(?:the )?(?:affected|painful) (?:area|eye|ear)s?\b/)) site = "TO AFFECTED AREA";
+  else if (take(/\btopically\b/)) site = "TOPICALLY";
+  let verb = "";
+  if (take(/\binject\b/)) verb = "INJECT";
+  else if (take(/\bapply\b/)) verb = "APPLY";
+  else if (take(/\binhale\b/)) verb = "INHALE";
+
+  // 8. dose + unit
+  let dose = "";
+  let unit = "";
+  const unitRe = /\b(tablets?|tabs?|capsules?|caps?|puffs?|sprays?|drops?|gtt|patch(?:es)?|units?|ml|mls|mg|mcg|g|suppositor(?:y|ies)|supp|sachets?|applications?|lozenges?|inhalations?)\b/;
+  const dRe = new RegExp(`(\\d+(?:\\.\\d+)?(?:\\s*-\\s*\\d+(?:\\.\\d+)?)?|\\d+\\s*/\\s*\\d+)\\s*${unitRe.source}`);
+  const dd = take(dRe);
+  if (dd) {
+    dose = dd[1].replace(/\s+/g, "");
+    const u = dd[2];
+    unit = /^tab/.test(u) ? "TAB" : /^cap/.test(u) ? "CAP" : /^puff|^inhal/.test(u) ? "PUFF" : /^spray/.test(u) ? "SPRAY" : /^drop|^gtt/.test(u) ? "GTT"
+      : /^patch/.test(u) ? "PATCH" : /^unit/.test(u) ? "UNITS" : /^supp/.test(u) ? "SUPP" : /^sach/.test(u) ? "SACH" : /^appl/.test(u) ? "APPLICATION"
+      : /^loz/.test(u) ? "LOZENGE" : u === "mls" ? "ML" : u.toUpperCase();
+    if ((unit === "PUFF" || unit === "SPRAY" || unit === "GTT" || unit === "SUPP" || unit === "PATCH" || unit === "LOZENGE") && Number(dose) > 1 && !/[-/]/.test(dose)) unit = unit === "SUPP" ? "SUPP" : unit === "GTT" ? "GTT" : unit === "PUFF" ? "PUFFS" : unit === "SPRAY" ? "SPRAYS" : unit;
+  } else if ((m = take(/(?<![\w.])(\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?|\d+\s*\/\s*\d+)\b(?!\s*(?:mg|mcg|ml|%))/))) {
+    dose = m[1].replace(/\s+/g, "");
+    const d = (hint.drug ?? "").toLowerCase();
+    unit = /capsule|\bcap\b/.test(d) ? "CAP" : /tablet|\btab\b/.test(d) ? "TAB" : "";
+    if (!unit) out.warnings.push("No unit (tablet / capsule ...) in the sig");
+  }
+  // oral solids are taken by mouth: the PMS sig always says so
+  if (!route && (unit === "TAB" || unit === "CAP")) route = "PO";
+
+  // 9. whatever is left must be filler; anything else is kept and flagged
+  const rest = t.replace(/[().:]/g, " ").split(/\s+/).filter(Boolean).filter((w) => !FILLER.has(w) && !/^\d+$/.test(w));
+  const parts = [verb, dose, unit, route, site, freq, when, prn ? "PRN" : "", meal, dur, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
+  if (rest.length) { out.confident = false; out.warnings.push(`Could not convert: ${rest.join(" ").toUpperCase()}`); }
+  if (!dose && !verb && !rest.length && !freq) out.confident = false;
+  if (!dose) out.warnings.push("No dose found in the sig");
+  if (!freq && !when && !prn) { out.warnings.push("No frequency found in the sig"); out.confident = false; }
+  out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();
+  return out;
+}
+
+/** Plain-English or shorthand directions as the compact PMS sig string. */
+export function toPmsSig(sig: string, hint: { drug?: string } = {}): string {
+  return normalizeSig(sig, hint).sig;
 }
 
 /** Latin sig abbreviations this module understands (documented in the UI). */
@@ -85,6 +162,10 @@ export const SIG_GLOSSARY: Array<{ code: string; meaning: string }> = [
   { code: "TID", meaning: "three times daily" },
   { code: "QID", meaning: "four times daily" },
   { code: "QHS", meaning: "at bedtime" },
+  { code: "QAM / QPM", meaning: "every morning / every evening" },
+  { code: "SL / SC", meaning: "under the tongue / under the skin" },
+  { code: "PC / AC", meaning: "after / before meals" },
+  { code: "Q8H", meaning: "every 8 hours" },
   { code: "PRN", meaning: "as needed" },
   { code: "X 10D", meaning: "for 10 days" },
   { code: "TOP", meaning: "topically" },
