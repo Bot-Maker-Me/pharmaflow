@@ -81,6 +81,8 @@ lic_num = Licence
 ; Used only by workstation_helper.py on pharmacist PCs
 ALLOWED_ORIGINS = http://localhost:5173,https://pharmaflow-swart.vercel.app
 TOKEN =
+; Fetch new helper code from the cloud automatically (set false to turn off)
+AUTO_UPDATE = true
 REQUIRE_WINDOW_CHECK = true
 ; Kroll is found by its program name (Fill.exe) and brought to the front automatically.
 ; Only set this if your Kroll program or window has a different name. Words separated by commas.

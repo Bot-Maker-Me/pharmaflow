@@ -6,6 +6,9 @@
  * this version of the site (helper/flow.py in the repo), but only when it differs from the agent's copy,
  * is not older, and updates are not paused for that store. So: push to main = every pharmacy updates itself.
  *
+ * Workstation helper: GET /api/agent-update?app=helper&shas=<name:sha,name:sha>&version=<v>  (no key: the workstation PCs hold no
+ * secret, and the two files served contain none). Answers with the files that differ. Pause with env HELPER_UPDATE_PAUSED=all.
+ *
  * Env (optional): AGENT_UPDATE_PAUSED = "all" or comma-separated store ids that must NOT update
  *                 AGENT_UPDATE_ONLY   = comma-separated store ids; when set, only these update (pilot ring)
  */
@@ -38,7 +41,31 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
+const HELPER_FILES = ["workstation_helper.py", "kroll_driver.py"];
+const helperVer = (text) => (String(text).match(/^VERSION\s*=\s*"([\d.]+)"/m) || [])[1] || "0";
+
+function helperUpdate(req, res) {
+  if (list(process.env.HELPER_UPDATE_PAUSED).includes("all")) return send(res, 200, { update: false, paused: true });
+  const files = HELPER_FILES.map((name) => {
+    const buf = readFileSync(path.join(process.cwd(), "helper", name));
+    return { name, buf, sha: createHash("sha256").update(buf).digest("hex") };
+  });
+  const latest = helperVer(files[0].buf.toString("utf8"));
+  const q = req.query || {};
+  if (cmpVersion(latest, String(q.version || "0")) < 0) return send(res, 200, { update: false, older: true, latest });
+  const have = Object.fromEntries(String(q.shas || "").split(",").map((x) => x.split(":")).filter((x) => x.length === 2));
+  const changed = files.filter((f) => have[f.name] !== f.sha);
+  if (!changed.length) return send(res, 200, { update: false, latest });
+  return send(res, 200, {
+    update: true, latest,
+    files: changed.map((f) => ({ name: f.name, sha: f.sha, content_b64: f.buf.toString("base64") })),
+  });
+}
+
 export default async function handler(req, res) {
+  if (req.method === "GET" && req.query && req.query.app === "helper") {
+    try { return helperUpdate(req, res); } catch { return send(res, 500, { error: "helper files not bundled" }); }
+  }
   const expectedKey = process.env.AGENT_API_KEY;
   if (!expectedKey || expectedKey.length < 24) return send(res, 500, { error: "AGENT_API_KEY is not configured" });
   if (req.method !== "GET" || !keyMatches(req.headers["x-api-key"], expectedKey)) return send(res, 405, { error: "Method not allowed" });

@@ -31,3 +31,20 @@ test("paused store and pilot ring", async () => {
   assert.equal((await run({ sha: "0", version: "1.3.0", store_id: "a" }, { AGENT_UPDATE_ONLY: "a" })).body.update, true);
 });
 test("never sends an older agent", async () => { assert.equal((await run({ sha: "0", version: "9.0.0" })).body.update, false); });
+
+test("helper: serves only the files that differ, no key needed", async () => {
+  const one = async (query, env = {}) => {
+    const old = { ...process.env }; Object.assign(process.env, env);
+    let body = ""; const res = { setHeader() {}, end(b) { body = b; }, set statusCode(v) {} };
+    await handler({ method: "GET", headers: {}, query }, res); process.env = old; return JSON.parse(body);
+  };
+  const h = (f) => createHash("sha256").update(readFileSync("helper/" + f)).digest("hex");
+  const all = await one({ app: "helper", version: "1.4.0", shas: "" });
+  assert.equal(all.update, true); assert.deepEqual(all.files.map((f) => f.name).sort(), ["kroll_driver.py", "workstation_helper.py"]);
+  const same = await one({ app: "helper", version: "1.5.0", shas: `workstation_helper.py:${h("workstation_helper.py")},kroll_driver.py:${h("kroll_driver.py")}` });
+  assert.equal(same.update, false);
+  const part = await one({ app: "helper", version: "1.5.0", shas: `workstation_helper.py:${h("workstation_helper.py")},kroll_driver.py:0` });
+  assert.deepEqual(part.files.map((f) => f.name), ["kroll_driver.py"]);
+  assert.equal((await one({ app: "helper", version: "1.4.0", shas: "" }, { HELPER_UPDATE_PAUSED: "all" })).update, false);
+  assert.equal((await one({ app: "helper", version: "9.0.0", shas: "" })).update, false);
+});

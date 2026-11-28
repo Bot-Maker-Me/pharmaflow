@@ -34,12 +34,20 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import base64
+import hashlib
 import hmac
+import json
 import logging
+import os
+import py_compile
 import re
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -52,11 +60,16 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
 CONFIG_PATH = Path(__file__).resolve().parent / "config.ini"
+BASE_DIR = Path(__file__).resolve().parent
+UPDATE_URL = "https://pharmaflow-swart.vercel.app/api/agent-update"
+UPDATE_FILES = ("workstation_helper.py", "kroll_driver.py")
+PENDING_UPDATE = BASE_DIR / "update_pending.json"
+UPDATE_EVERY_SEC = 600
 
 DEFAULT_ORIGINS = [
     "http://localhost:5173",
@@ -82,6 +95,7 @@ class Settings:
     allowed_origins: List[str] = list(DEFAULT_ORIGINS)
     token: str = ""
     dry_run: bool = False
+    auto_update: bool = True
     require_window_check: bool = True
     window_hints: Dict[str, str] = dict(DEFAULT_WINDOW_HINTS)
     step_delay: float = 0.4
@@ -119,6 +133,7 @@ def load_config(path: Path = CONFIG_PATH) -> None:
     if origins:
         SETTINGS.allowed_origins = [o.strip().rstrip("/") for o in origins.split(",") if o.strip()]
     SETTINGS.token = cp.get("Helper", "TOKEN", fallback="").strip()
+    SETTINGS.auto_update = cp.getboolean("Helper", "AUTO_UPDATE", fallback=True)
     SETTINGS.require_window_check = cp.getboolean("Helper", "REQUIRE_WINDOW_CHECK", fallback=True)
     SETTINGS.step_delay = cp.getfloat("Helper", "STEP_DELAY_SEC", fallback=0.4)
     SETTINGS.wait_for_window = cp.getfloat("Helper", "WAIT_FOR_WINDOW_SEC", fallback=10.0)
@@ -607,6 +622,141 @@ def autofill():
     return jsonify({"status": "success", "message": message, "target_system": target})
 
 
+
+# ---------------------------------------------------------------------------
+# Automatic updates: the cloud serves the helper files deployed with the site.
+# ---------------------------------------------------------------------------
+_ICON = None
+
+
+def _ver_tuple(v: str):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4]) or (0,)
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+
+
+def check_update() -> bool:
+    """Download changed helper files, test them, swap them in and restart. True = restarting."""
+    if not SETTINGS.auto_update:
+        return False
+    shas = ",".join(f"{n}:{_sha(BASE_DIR / n)}" for n in UPDATE_FILES)
+    url = UPDATE_URL + "?" + urllib.parse.urlencode({"app": "helper", "version": VERSION, "shas": shas})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"PharmFlow-Helper/{VERSION}"}), timeout=60) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        log.info("Update check skipped: %s", exc)
+        return False
+    if not data.get("update"):
+        return False
+    new_files = {}
+    for f in data.get("files", []):
+        name = f.get("name")
+        raw = base64.b64decode(f.get("content_b64") or "")
+        if name not in UPDATE_FILES or hashlib.sha256(raw).hexdigest() != f.get("sha") or len(raw) < 1000:
+            log.warning("Update rejected: damaged download for %s", name)
+            return False
+        new_files[name] = raw
+    if not new_files:
+        return False
+    if not _autofill_lock.acquire(blocking=False):            # never swap while staff are being typed into Kroll
+        return False
+    restarting = False
+    try:
+        staged = {}
+        for name, raw in new_files.items():
+            tmp = BASE_DIR / (name[:-3] + ".new.py")
+            tmp.write_bytes(raw)
+            staged[name] = tmp
+        try:
+            for tmp in staged.values():
+                py_compile.compile(str(tmp), doraise=True)
+            main_new = staged.get("workstation_helper.py")
+            if main_new is not None:
+                chk = subprocess.run([sys.executable, str(main_new), "--selfcheck"], cwd=str(BASE_DIR), capture_output=True, text=True, timeout=120)
+                if chk.returncode != 0:
+                    raise RuntimeError((chk.stdout + chk.stderr).strip()[-300:])
+        except Exception as exc:  # noqa: BLE001
+            log.error("Update rejected, staying on %s: %s", VERSION, exc)
+            for tmp in staged.values():
+                tmp.unlink(missing_ok=True)
+            return False
+        backups = []
+        for name, tmp in staged.items():
+            cur = BASE_DIR / name
+            if cur.exists():
+                (BASE_DIR / (name[:-3] + ".prev.py")).write_bytes(cur.read_bytes())
+                backups.append(name)
+        PENDING_UPDATE.write_text(json.dumps({"from": VERSION, "files": backups, "boots": 0}))
+        for name, tmp in staged.items():
+            os.replace(tmp, BASE_DIR / name)
+        log.info("Helper updated from %s. Restarting.", VERSION)
+        restarting = True                                      # the lock stays held until the process exits
+        _restart()
+        return True
+    finally:
+        if not restarting:
+            _autofill_lock.release()
+
+
+def _restart() -> None:
+    args = " ".join(f'"{a}"' for a in sys.argv[1:])
+    exe = sys.executable
+    try:
+        subprocess.Popen(f'cmd /c timeout /t 4 /nobreak >nul & cd /d "{BASE_DIR}" & start "" /min "{exe}" "{Path(__file__).resolve()}" {args}',
+                         shell=True, creationflags=0x00000008 | 0x00000200, close_fds=True)
+    except Exception as exc:  # noqa: BLE001
+        log.error("Could not restart: %s", exc)
+        return
+    try:
+        if _ICON is not None:
+            _ICON.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(0.5)
+    os._exit(0)
+
+
+def update_guard() -> None:
+    """After an update: if the new files were started 3 times without staying up 3 minutes, put the old ones back."""
+    if not PENDING_UPDATE.exists():
+        return
+    try:
+        info = json.loads(PENDING_UPDATE.read_text())
+    except Exception:  # noqa: BLE001
+        PENDING_UPDATE.unlink(missing_ok=True)
+        return
+    info["boots"] = int(info.get("boots", 0)) + 1
+    if info["boots"] >= 3:
+        for name in info.get("files", []):
+            prev = BASE_DIR / (name[:-3] + ".prev.py")
+            if prev.exists():
+                os.replace(prev, BASE_DIR / name)
+        PENDING_UPDATE.unlink(missing_ok=True)
+        log.error("Update did not start cleanly: went back to the previous version")
+        _restart()
+        return
+    PENDING_UPDATE.write_text(json.dumps(info))
+
+
+def _update_loop() -> None:
+    time.sleep(90)
+    started = time.monotonic() - 90
+    while True:
+        if PENDING_UPDATE.exists() and time.monotonic() - started > 180:
+            PENDING_UPDATE.unlink(missing_ok=True)
+            for n in UPDATE_FILES:
+                (BASE_DIR / (n[:-3] + ".prev.py")).unlink(missing_ok=True)
+            log.info("Helper %s is running fine", VERSION)
+        try:
+            check_update()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Self-update failed: %s", exc)
+        time.sleep(UPDATE_EVERY_SEC)
+
+
 def _run_server(host: str, port: int) -> None:
     try:
         from waitress import serve
@@ -629,8 +779,10 @@ def _run_with_tray(host: str, port: int) -> bool:
     server.start()
     def on_quit(icon, _item):
         icon.stop()
+    global _ICON
     icon = pystray.Icon("pharmflow", image, f"PharmFlow helper :{port}",
                         menu=pystray.Menu(pystray.MenuItem("Quit", on_quit)))
+    _ICON = icon
     icon.run()
     return True
 
@@ -642,9 +794,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--no-tray", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--selfcheck", action="store_true", help="load the code, print OK and exit (used to test a downloaded update)")
     parser.add_argument("--show-window", action="store_true",
                         help="wait 5 s, print the title of the window you click into (use it to set WINDOW_KROLL), exit")
     args = parser.parse_args(argv)
+    if args.selfcheck:
+        print(f"SELFCHECK OK version={VERSION}")
+        return 0
     if args.show_window:
         print("Click into the Kroll window now (5 seconds)...")
         time.sleep(5)
@@ -653,12 +809,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     load_config()
+    update_guard()
     SETTINGS.dry_run = args.dry_run
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         log.error("Refusing to bind to %s - this helper must stay on loopback.", args.host)
         return 2
     log.info("PharmFlow workstation helper %s on http://%s:%s%s", VERSION, args.host, args.port,
              " [DRY RUN]" if SETTINGS.dry_run else "")
+    threading.Thread(target=_update_loop, daemon=True).start()
     if not args.no_tray and _run_with_tray(args.host, args.port):
         return 0
     _run_server(args.host, args.port)

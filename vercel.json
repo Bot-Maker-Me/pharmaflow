@@ -30,7 +30,7 @@
   ],
   "functions": {
     "api/agent-update.js": {
-      "includeFiles": "helper/flow.py"
+      "includeFiles": "helper/{flow.py,workstation_helper.py,kroll_driver.py}"
     }
   }
 }
