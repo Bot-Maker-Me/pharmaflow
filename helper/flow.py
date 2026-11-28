@@ -2616,9 +2616,10 @@ class PharmFlowAgent:
         """Every few hours: read the sigs of the newest finished prescriptions and send the cloud how this pharmacy writes them."""
         if not self.cfg.cloud_enabled or time.monotonic() - getattr(self, "_last_style", -1e9) < 4 * 3600:
             return
-        self._last_style = time.monotonic()
+        self._last_style = time.monotonic() - 4 * 3600 + 600      # if anything below fails, try again in 10 minutes
         r = self.cfg.rx_schema
         if not (r.get("rx_table") and r.get("rx_sig") and (r.get("rx_id") or r.get("rx_created"))):
+            self.log.warning("Sig style learning skipped: rx_schema has no table/sig column (%s)", {k: r.get(k) for k in ("rx_table", "rx_sig", "rx_id", "rx_created")})
             return
         cur = self.db.ensure().cursor()
         try:
@@ -2629,11 +2630,18 @@ class PharmFlowAgent:
         finally:
             cur.close()
         style = learn_sig_style(sigs)
-        if style["samples"] >= 200 and self.cloud.push_sig_style(style):
-            self.log.info("Sig style learned from %d finished prescriptions: %s", style["samples"], style["forms"])
+        ok = style["samples"] >= 200 and self.cloud.push_sig_style(style)
+        if ok:
+            self._last_style = time.monotonic()
+        self.log.info("Sig style: read %d sigs, %s; Kroll codes=%s time=%s forms=%s", style["samples"], "sent to the cloud" if ok else "NOT sent",
+                      style["code"], style["time"], style["forms"])
 
     def _learn_background(self) -> None:
         """Mode 1: quietly absorb finished prescriptions from Kroll SQL (read-only)."""
+        try:
+            self._learn_sig_style()                  # own schedule (every 4 h), independent of the Rx history backlog below
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("Sig style learning failed: %s", exc)
         if not self.learner:
             return
         gap = 5 if self.learner._backlog else self.cfg.learn_sql_every
@@ -2642,7 +2650,6 @@ class PharmFlowAgent:
         self._last_learn = time.monotonic()
         try:
             self.learner.learn_from_sql(self.db)
-            self._learn_sig_style()
             if self.cfg.cloud_enabled:
                 self.learner.restore_from_cloud(self.cloud)
         except pyodbc.Error as exc:
@@ -3183,12 +3190,24 @@ def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
             if n:
                 counts[code][v] += n
                 t = t.replace(pat, "  ")
+    code_n = sum(1 for x in sigs if re.search(r"(?i)\bT\s?\d+(?:\.\d+)?\s?[TC]\b", str(x or "")))
+    tf = {"dot_sp": r"(?i)\bAT \d{1,2}(?::\d\d)? ?[AP]\.M\.", "plain": r"(?i)\bAT \d{1,2}(?::\d\d)?[AP]M\b", "sp": r"(?i)\bAT \d{1,2}(?::\d\d)? [AP]M\b"}
+    tcount = {k: sum(1 for x in sigs if re.search(rx_, str(x or ""))) for k, rx_ in tf.items()}
+    pat_counts: Dict[str, int] = {}
+    for x in sigs:
+        k = re.sub(r"\d+(?:\.\d+)?", "#", re.sub(r"\s+", " ", str(x or "").upper().strip()))[:80]
+        if k:
+            pat_counts[k] = pat_counts.get(k, 0) + 1
     forms = {}
     for code, c in counts.items():
         best = max(c.items(), key=lambda kv: kv[1])
         if best[1] >= 15:                                             # enough evidence to trust the pharmacy's habit
             forms[code] = best[0]
-    return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total}
+    best_time = max(tcount.items(), key=lambda kv: kv[1]) if any(tcount.values()) else ("plain", 0)
+    return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total,
+            "code": (code_n / total) > 0.3 if total else False,            # Kroll shorthand: T3T = take 3 tablets
+            "time": best_time[0],
+            "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
 
 
 def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dict[str, Any]:
@@ -3329,9 +3348,10 @@ def _drug_sigs(db: "KrollDB", cur, drug_ids: List[Any]) -> List[Dict[str, Any]]:
     try:
         marks = ",".join("?" for _ in drug_ids)
         when = f" AND [{r['rx_created']}] >= DATEADD(month, -24, GETDATE())" if r.get("rx_created") else ""
-        cur.execute(f"SELECT TOP 4 [{r['rx_sig']}], COUNT(*) AS n FROM {r['rx_table']} WITH (NOLOCK) "
-                    f"WHERE [{r['rx_drug_id']}] IN ({marks}) AND [{r['rx_sig']}] IS NOT NULL AND LEN([{r['rx_sig']}]) > 2{when} "
-                    f"GROUP BY [{r['rx_sig']}] ORDER BY COUNT(*) DESC", tuple(drug_ids))
+        sg = f"CAST([{r['rx_sig']}] AS varchar(300))"          # the column may be TEXT, which SQL Server cannot GROUP BY
+        cur.execute(f"SELECT TOP 4 {sg}, COUNT(*) AS n FROM {r['rx_table']} WITH (NOLOCK) "
+                    f"WHERE [{r['rx_drug_id']}] IN ({marks}) AND [{r['rx_sig']}] IS NOT NULL AND LEN(CAST([{r['rx_sig']}] AS varchar(300))) > 2{when} "
+                    f"GROUP BY {sg} ORDER BY COUNT(*) DESC", tuple(drug_ids))
         return [{"sig": str(x[0]).strip()[:300], "n": int(x[1])} for x in cur.fetchall()]
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("pharmflow").debug("drug sigs skipped: %s", exc)
@@ -3551,6 +3571,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "print yes/no results only (no names), then exit")
     parser.add_argument("--pending-test", action="store_true",
                         help="count inbound faxes by processed/pending markers (no patient data) and exit")
+    parser.add_argument("--sig-test", action="store_true",
+                        help="read the newest 30k finished Rx sigs, print how many were read, the most common sig patterns (digits as #) and the learned style, then exit (no patient data)")
     parser.add_argument("--drug-test", nargs="+", metavar="TEXT",
                         help="show how Kroll's drug table names a drug, e.g. --drug-test candesartan 4 mg (drug names only)")
     parser.add_argument("--test", action="store_true", help="connect, poll once, print counts, exit")
@@ -3565,6 +3587,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as exc:
         print(f"FATAL config error: {exc}", file=sys.stderr)
         return 1
+
+    if args.sig_test:
+        logger = setup_logging(cfg.agent_version)
+        db = KrollDB(cfg, logger)
+        r = cfg.rx_schema
+        print("rx schema:", {k: r.get(k) for k in ("rx_table", "rx_id", "rx_sig", "rx_drug_id", "rx_created")})
+        cur = db.ensure().cursor()
+        order = r.get("rx_id") or r["rx_created"]
+        cur.execute(f"SELECT TOP 30000 [{r['rx_sig']}] FROM {r['rx_table']} WITH (NOLOCK) WHERE [{r['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
+        sigs = [x[0] for x in cur.fetchall()]
+        st = learn_sig_style(sigs)
+        print(f"sigs read: {len(sigs)}  (needs >= 200 to be sent)")
+        print(f"Kroll codes (T3T): {st['code']}  time format: {st['time']}  take-first: {st['take']}  upper: {st['upper']}")
+        print("learned spellings:", st["forms"])
+        print("most common sig patterns (digits shown as #):")
+        for t in st["top"][:25]:
+            print(f"  {t['n']:6d}  {t['p']}")
+        try:
+            n = db.ensure().cursor()
+            ds = db._resolve_drug_schema() or {}
+            if ds and r.get("rx_drug_id"):
+                n.execute(f"SELECT TOP 3 CAST([{r['rx_sig']}] AS varchar(300)), COUNT(*) FROM {r['rx_table']} WITH (NOLOCK) WHERE [{r['rx_drug_id']}] IN "
+                          f"(SELECT TOP 1 [{r['rx_drug_id']}] FROM {r['rx_table']} WITH (NOLOCK) ORDER BY [{order}] DESC) GROUP BY CAST([{r['rx_sig']}] AS varchar(300)) ORDER BY COUNT(*) DESC")
+                print("per-drug sig lookup works:", [tuple(x) for x in n.fetchall()])
+        except Exception as exc:  # noqa: BLE001
+            print("per-drug sig lookup FAILED:", exc)
+        return 0
 
     if args.drug_test:
         logger = setup_logging(cfg.agent_version)

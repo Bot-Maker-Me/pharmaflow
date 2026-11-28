@@ -64,3 +64,16 @@ test("LU code of the fax is kept, the old one dropped", () => {
   const r = normalizeSig("1 tab daily LU=458", { known: ["1 TAB PO OD LU=111"], style: null });
   assert.equal(r.sig, "1 TAB PO OD LU=458");
 });
+
+test("Kroll shorthand T3T and times are parsed and rendered", async () => {
+  const { normalizeSig } = await import("./sig.ts");
+  const st = { forms: {}, take: false, upper: true, samples: 500, code: true, time: "dot_sp" };
+  const a = normalizeSig("Take 3 tablets by mouth at 8 PM", { style: st, known: [] });
+  assert.equal(a.sig, "T3T AT 8 P.M.");
+  const b = normalizeSig("T3T AT 8 P.M.", { style: null, known: [] });
+  assert.equal(b.key, a.key);
+  const c = normalizeSig("1 capsule twice daily", { style: st, known: [] });
+  assert.equal(c.sig, "T1C BID");
+  const d = normalizeSig("Take 3 tablets at 8 PM", { style: null, known: ["T3T AT 8 P.M."] });
+  assert.equal(d.sig, "T3T AT 8 P.M.");
+});

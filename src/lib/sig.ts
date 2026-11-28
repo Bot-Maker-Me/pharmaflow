@@ -30,6 +30,10 @@ export interface SigStyle {
   take: boolean;
   upper: boolean;
   samples: number;
+  /** Kroll shorthand: "T3T" = take 3 tablets, "T1C" = take 1 capsule. */
+  code?: boolean;
+  /** How clock times are written: "dot_sp" = "AT 8 P.M.", "sp" = "AT 8 PM", "plain" = "AT 8PM". */
+  time?: "dot_sp" | "sp" | "plain";
 }
 
 const STYLE_KEY = "pharmflow.sig-style.v1";
@@ -160,8 +164,12 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   let unit = "";
   const unitRe = /\b(tablets?|tabs?|capsules?|caps?|puffs?|sprays?|drops?|gtt|patch(?:es)?|units?|ml|mls|mg|mcg|g|suppositor(?:y|ies)|supp|sachets?|applications?|lozenges?|inhalations?)\b/;
   const dRe = new RegExp(`(\\d+(?:\\.\\d+)?(?:\\s*-\\s*\\d+(?:\\.\\d+)?)?|\\d+\\s*/\\s*\\d+)\\s*${unitRe.source}`);
-  const dd = take(dRe);
-  if (dd) {
+  const kc = take(/\bt\s?(\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s?([tc])\b/);   // Kroll shorthand: T3T = 3 tablets, T1C = 1 capsule
+  const dd = kc ? null : take(dRe);
+  if (kc) {
+    dose = kc[1].replace(/\s+/g, "");
+    unit = kc[2] === "t" ? "TAB" : "CAP";
+  } else if (dd) {
     dose = dd[1].replace(/\s+/g, "");
     const u = dd[2];
     unit = /^tab/.test(u) ? "TAB" : /^cap/.test(u) ? "CAP" : /^puff|^inhal/.test(u) ? "PUFF" : /^spray/.test(u) ? "SPRAY" : /^drop|^gtt/.test(u) ? "GTT"
@@ -210,9 +218,21 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   const freqText = /^(OD|BID|TID|QID)$/.test(freq) ? spell(freq, freq) : freq;
   const whenText = /^(QHS|QAM|QPM)$/.test(when) ? spell(when, when) : when;
   const oral = (unit === "TAB" || unit === "CAP") && route === "PO";
+  let whenOut = whenText;
+  const tm = whenText.match(/^AT (\d{1,2}(?::\d{2})?)(AM|PM)$/);
+  if (tm && st?.time === "dot_sp") whenOut = `AT ${tm[1]} ${tm[2][0]}.M.`;
+  else if (tm && st?.time === "sp") whenOut = `AT ${tm[1]} ${tm[2]}`;
+  if (st?.code && oral && !verb && /^\d+(\.\d+)?$/.test(dose)) {          // the pharmacy writes "T3T" for "take 3 tablets"
+    const codeParts = [`T${dose}${unit === "TAB" ? "T" : "C"}`, site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
+      meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
+    out.sig = codeParts.join(" ").replace(/\s{2,}/g, " ").trim();
+    out.source = "style";
+    registerFinalSig(out.sig);
+    return out;
+  }
   const parts = [
     verb || (st?.take && oral ? "TAKE" : ""), dose, unit === "TAB" || unit === "CAP" ? unitText(unit) : unit,
-    route === "PO" ? spell("PO", "PO") : route, site, freqText, whenText, prn ? spell("PRN", "PRN") : "",
+    route === "PO" ? spell("PO", "PO") : route, site, freqText, whenOut, prn ? spell("PRN", "PRN") : "",
     meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu,
   ].filter(Boolean);
   out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();

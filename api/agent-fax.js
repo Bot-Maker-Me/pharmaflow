@@ -236,7 +236,9 @@ async function handleSigStyle(body, res, cfg) {
   for (const [k, v] of Object.entries(st.forms && typeof st.forms === "object" ? st.forms : {})) {
     if (/^[A-Z ]{2,12}$/.test(k)) forms[k] = String(v).toUpperCase().replace(/[^A-Z0-9 /]/g, "").slice(0, 24);
   }
-  const style = { forms, take: st.take === true, upper: st.upper !== false, samples: Number(st.samples) || 0 };
+  const top = (Array.isArray(st.top) ? st.top : []).slice(0, 60).map((x) => ({ p: String(x?.p ?? "").slice(0, 80), n: Number(x?.n) || 0 }));
+  const style = { forms, take: st.take === true, upper: st.upper !== false, samples: Number(st.samples) || 0, code: st.code === true,
+    time: ["dot_sp", "plain", "sp"].includes(st.time) ? st.time : "plain", top };
   const storeId = String(body.store_id || "default").slice(0, 64);
   const r = await fetch(`${cfg.url}/rest/v1/sig_style?on_conflict=store_id`, {
     method: "POST", headers: sbHeaders(cfg.key, { Prefer: "resolution=merge-duplicates,return=minimal" }),
