@@ -18,6 +18,44 @@ export interface NormalizedSig {
   warnings: string[];
   /** False when some words could not be understood: staff must read the sig. */
   confident: boolean;
+  /** Meaning of the sig (dose, unit, route, frequency ...) independent of wording: equal keys = same instruction. */
+  key: string;
+  /** Where the wording comes from: the pharmacy's own earlier sig, the pharmacy's learned style, or the standard short form. */
+  source: "history" | "style" | "standard";
+}
+
+/** How this pharmacy writes sigs, learned by the agent from the prescriptions it already finished in Kroll. */
+export interface SigStyle {
+  forms: Record<string, string>;
+  take: boolean;
+  upper: boolean;
+  samples: number;
+}
+
+const STYLE_KEY = "pharmflow.sig-style.v1";
+const FINAL_KEY = "pharmflow.sig-final.v1";
+let style: SigStyle | null = null;
+const finals = new Set<string>();
+try {
+  const raw = localStorage.getItem(STYLE_KEY);
+  if (raw) style = JSON.parse(raw) as SigStyle;
+  const f = localStorage.getItem(FINAL_KEY);
+  if (f) (JSON.parse(f) as string[]).forEach((x) => finals.add(x));
+} catch { /* storage unavailable */ }
+
+export function setSigStyle(next: SigStyle | null | undefined): void {
+  if (!next || typeof next !== "object" || !next.forms) return;
+  style = next;
+  try { localStorage.setItem(STYLE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+}
+export function getSigStyle(): SigStyle | null { return style; }
+
+/** Remember a sig that is already in its final wording, so previews do not reword it again. */
+export function registerFinalSig(sig: string): void {
+  const k = String(sig ?? "").trim().toUpperCase().replace(/\s+/g, " ");
+  if (!k || finals.has(k)) return;
+  finals.add(k);
+  try { localStorage.setItem(FINAL_KEY, JSON.stringify([...finals].slice(-2000))); } catch { /* ignore */ }
 }
 
 const WORD_NUM: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", half: "1/2" };
@@ -29,8 +67,9 @@ const FILLER = new Set(["take", "takes", "use", "give", "administer", "swallow",
  * numbers and frequencies are carried over as written. Anything that can't be understood is kept at the end and marks
  * the result as not confident.
  */
-export function normalizeSig(raw: string, hint: { drug?: string } = {}): NormalizedSig {
-  const out: NormalizedSig = { sig: "", note: "", dropped: [], warnings: [], confident: true };
+export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyle | null; known?: string[] } = {}): NormalizedSig {
+  const hint = opts;
+  const out: NormalizedSig = { sig: "", note: "", dropped: [], warnings: [], confident: true, key: "", source: "standard" };
   let t = ` ${String(raw ?? "")} `;
   if (!t.trim()) return { ...out, confident: false };
 
@@ -140,17 +179,52 @@ export function normalizeSig(raw: string, hint: { drug?: string } = {}): Normali
 
   // 9. whatever is left must be filler; anything else is kept and flagged
   const rest = t.replace(/[().:]/g, " ").split(/\s+/).filter(Boolean).filter((w) => !FILLER.has(w) && !/^\d+$/.test(w));
-  const parts = [verb, dose, unit, route, site, freq, when, prn ? "PRN" : "", meal, dur, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
   if (rest.length) { out.confident = false; out.warnings.push(`Could not convert: ${rest.join(" ").toUpperCase()}`); }
   if (!dose && !verb && !rest.length && !freq) out.confident = false;
   if (!dose) out.warnings.push("No dose found in the sig");
   if (!freq && !when && !prn) { out.warnings.push("No frequency found in the sig"); out.confident = false; }
+  out.key = [dose, unit, route, site, freq, when, prn ? "PRN" : "", meal, dur, rest.join(" ").toUpperCase()].join("|");
+
+  // 10. wording: the pharmacy's own earlier sig with the same meaning, else the pharmacy's usual spelling
+  const own = opts.known ?? [];
+  for (const k of own) {
+    if (!k) continue;
+    const kn = normalizeSig(k, { drug: opts.drug, style: null, known: [] });
+    if (kn.confident && kn.key === out.key && rest.length === 0) {
+      const text = k.replace(/[(\[]?\s*\bLU\s*[:=]?\s*(?:CODE\s*[:=]?\s*)?\d+\s*[)\]]?/i, "").replace(/\s+/g, " ").trim().toUpperCase();
+      out.sig = [text, lu].filter(Boolean).join(" ");
+      out.source = "history";
+      registerFinalSig(out.sig);
+      return out;
+    }
+  }
+  const st = opts.style === undefined ? style : opts.style;
+  const F = st?.forms ?? {};
+  const plural = Number(dose.split("-").pop()) > 1 || /[-/]/.test(dose);
+  const spell = (code: string, fallback: string): string => F[code] ?? fallback;
+  const unitText = (code: string): string => {
+    const v = F[code];
+    if (!v) return code;
+    return v.endsWith("S") ? (plural ? v : v.slice(0, -1)) : v;
+  };
+  const freqText = /^(OD|BID|TID|QID)$/.test(freq) ? spell(freq, freq) : freq;
+  const whenText = /^(QHS|QAM|QPM)$/.test(when) ? spell(when, when) : when;
+  const oral = (unit === "TAB" || unit === "CAP") && route === "PO";
+  const parts = [
+    verb || (st?.take && oral ? "TAKE" : ""), dose, unit === "TAB" || unit === "CAP" ? unitText(unit) : unit,
+    route === "PO" ? spell("PO", "PO") : route, site, freqText, whenText, prn ? spell("PRN", "PRN") : "",
+    meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu,
+  ].filter(Boolean);
   out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();
+  out.source = st && Object.keys(F).length ? "style" : "standard";
+  registerFinalSig(out.sig);
   return out;
 }
 
 /** Plain-English or shorthand directions as the compact PMS sig string. */
 export function toPmsSig(sig: string, hint: { drug?: string } = {}): string {
+  const k = String(sig ?? "").trim().toUpperCase().replace(/\s+/g, " ");
+  if (finals.has(k)) return k;                       // already in its final wording (made at Intake): do not reword it again
   return normalizeSig(sig, hint).sig;
 }
 

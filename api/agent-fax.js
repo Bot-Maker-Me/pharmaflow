@@ -228,6 +228,23 @@ async function handleKrollPatient(body, res, cfg) {
   return send(res, upd.ok ? 200 : 502, { ok: upd.ok });
 }
 
+/** POST { type:"sig_style", store_id, style:{forms,take,upper,samples} } - how this pharmacy writes sigs (learned from Kroll). */
+async function handleSigStyle(body, res, cfg) {
+  if (!cfg) return send(res, 400, { error: "not configured" });
+  const st = body.style && typeof body.style === "object" ? body.style : {};
+  const forms = {};
+  for (const [k, v] of Object.entries(st.forms && typeof st.forms === "object" ? st.forms : {})) {
+    if (/^[A-Z ]{2,12}$/.test(k)) forms[k] = String(v).toUpperCase().replace(/[^A-Z0-9 /]/g, "").slice(0, 24);
+  }
+  const style = { forms, take: st.take === true, upper: st.upper !== false, samples: Number(st.samples) || 0 };
+  const storeId = String(body.store_id || "default").slice(0, 64);
+  const r = await fetch(`${cfg.url}/rest/v1/sig_style?on_conflict=store_id`, {
+    method: "POST", headers: sbHeaders(cfg.key, { Prefer: "resolution=merge-duplicates,return=minimal" }),
+    body: JSON.stringify({ store_id: storeId, style, updated_at: new Date().toISOString() }),
+  });
+  return send(res, r.ok ? 200 : 502, { ok: r.ok });
+}
+
 /** POST { type:"kroll_enrich", store_id, mail_id, kroll_enrich:{doctor,drug,last_rx,fills} } - what Kroll knows about the fax. */
 async function handleKrollEnrich(body, res, cfg) {
   const mailId = Number(body.mail_id);
@@ -241,6 +258,7 @@ async function handleKrollEnrich(body, res, cfg) {
   const cleanDrug = (dr) => ({
     candidates: (Array.isArray(dr?.candidates) ? dr.candidates : []).slice(0, 5).map((c) => ({ din: str(c.din, 12), name: str(c.name, 80), uses: Number(c.uses) || 0, in_history: Boolean(c.in_history), exact: c.exact !== false })),
     pick: dr?.pick ? str(dr.pick, 12) : null, reason: str(dr?.reason, 120), replaces: str(dr?.replaces, 12),
+    sigs: (Array.isArray(dr?.sigs) ? dr.sigs : []).slice(0, 4).map((x) => ({ sig: str(x?.sig, 300), n: Number(x?.n) || 0 })),
   });
   const cleanLast = (l) => (l ? { din: str(l.din, 12), sig: str(l.sig, 300), qty: l.qty ?? null, refills: l.refills ?? null, filled: str(l.filled, 10) } : null);
   const clean = {
@@ -297,6 +315,7 @@ export default async function handler(req, res) {
   if (typeof body === "string") {
     try { body = JSON.parse(body); } catch { return send(res, 400, { error: "Invalid JSON" }); }
   }
+  if (body?.type === "sig_style") return handleSigStyle(body, res, supabaseConfig());
   if (body?.type === "kroll_enrich") return handleKrollEnrich(body, res, supabaseConfig());
   if (body?.type === "kroll_patient") return handleKrollPatient(body, res, supabaseConfig());
   if (body?.type === "kroll_pending") return handleKrollPending(body, res, supabaseConfig());

@@ -1866,6 +1866,14 @@ class CloudClient:
         except requests.RequestException:
             return False
 
+    def push_sig_style(self, style: Dict[str, Any]) -> bool:
+        try:
+            resp = self.session.post(self._sibling("agent-fax"), json={"type": "sig_style", "store_id": self.cfg.store_id, "style": style},
+                                     timeout=CLOUD_TIMEOUT_SEC)
+            return 200 <= resp.status_code < 300
+        except requests.RequestException:
+            return False
+
     def push_kroll_enrich(self, mail_id: int, enrich: Dict[str, Any]) -> bool:
         try:
             resp = self.session.post(self._sibling("agent-fax"), json={
@@ -2604,6 +2612,26 @@ class PharmFlowAgent:
         if skipped:
             self.log.info("Skipped %d comparison(s) the cloud has no entry for (old prescriptions); learning from them was kept locally", skipped)
 
+    def _learn_sig_style(self) -> None:
+        """Every few hours: read the sigs of the newest finished prescriptions and send the cloud how this pharmacy writes them."""
+        if not self.cfg.cloud_enabled or time.monotonic() - getattr(self, "_last_style", -1e9) < 4 * 3600:
+            return
+        self._last_style = time.monotonic()
+        r = self.cfg.rx_schema
+        if not (r.get("rx_table") and r.get("rx_sig") and (r.get("rx_id") or r.get("rx_created"))):
+            return
+        cur = self.db.ensure().cursor()
+        try:
+            order = r.get("rx_id") or r["rx_created"]
+            cur.execute(f"SELECT TOP 30000 [{r['rx_sig']}] FROM {r['rx_table']} WITH (NOLOCK) "
+                        f"WHERE [{r['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
+            sigs = [x[0] for x in cur.fetchall()]
+        finally:
+            cur.close()
+        style = learn_sig_style(sigs)
+        if style["samples"] >= 200 and self.cloud.push_sig_style(style):
+            self.log.info("Sig style learned from %d finished prescriptions: %s", style["samples"], style["forms"])
+
     def _learn_background(self) -> None:
         """Mode 1: quietly absorb finished prescriptions from Kroll SQL (read-only)."""
         if not self.learner:
@@ -2614,6 +2642,7 @@ class PharmFlowAgent:
         self._last_learn = time.monotonic()
         try:
             self.learner.learn_from_sql(self.db)
+            self._learn_sig_style()
             if self.cfg.cloud_enabled:
                 self.learner.restore_from_cloud(self.cloud)
         except pyodbc.Error as exc:
@@ -3115,6 +3144,53 @@ def resolve_patient(db: "KrollDB", script: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+# How the pharmacy writes sigs, learned from the prescriptions it already finished in Kroll. Every code below can be
+# written several ways ("OD", "DAILY", "ONCE DAILY"...); the way this pharmacy uses most is what Intake types.
+SIG_STYLE_VARIANTS: Dict[str, List[str]] = {
+    "OD": ["OD", "QD", "DAILY", "ONCE DAILY", "ONCE A DAY", "ONCE PER DAY", "EVERY DAY", "1 TIME DAILY"],
+    "BID": ["BID", "TWICE DAILY", "TWICE A DAY", "TWICE PER DAY", "2 TIMES DAILY", "2 TIMES A DAY"],
+    "TID": ["TID", "THREE TIMES DAILY", "THREE TIMES A DAY", "3 TIMES DAILY", "3 TIMES A DAY"],
+    "QID": ["QID", "FOUR TIMES DAILY", "FOUR TIMES A DAY", "4 TIMES DAILY", "4 TIMES A DAY"],
+    "QHS": ["QHS", "HS", "AT BEDTIME", "AT NIGHT", "NIGHTLY", "EVERY NIGHT"],
+    "QAM": ["QAM", "EVERY MORNING", "IN THE MORNING", "EACH MORNING"],
+    "QPM": ["QPM", "EVERY EVENING", "IN THE EVENING", "EACH EVENING"],
+    "PRN": ["PRN", "AS NEEDED", "WHEN NEEDED", "IF NEEDED"],
+    "PO": ["PO", "BY MOUTH", "ORALLY"],
+    "TAB": ["TABLETS", "TABLET", "TABS", "TAB"],
+    "CAP": ["CAPSULES", "CAPSULE", "CAPS", "CAP"],
+    "WITH FOOD": ["WITH FOOD", "WITH MEALS", "C MEALS"],
+}
+
+
+_SIG_VARIANTS_LONGEST_FIRST = sorted(((v, c) for c, vs in SIG_STYLE_VARIANTS.items() for v in vs), key=lambda x: -len(x[0]))
+
+
+def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
+    """Count, per concept, which spelling the pharmacy's finished sigs use. Pure function (no database)."""
+    counts: Dict[str, Dict[str, int]] = {k: {v: 0 for v in vs} for k, vs in SIG_STYLE_VARIANTS.items()}
+    take = upper = total = 0
+    for raw in sigs:
+        text = str(raw or "").strip()
+        if len(text) < 3:
+            continue
+        total += 1
+        take += 1 if re.match(r"(?i)take\b", text) else 0
+        upper += 1 if text == text.upper() else 0
+        t = " " + re.sub(r"[^A-Z0-9/ ]+", " ", text.upper()) + " "
+        for v, code in _SIG_VARIANTS_LONGEST_FIRST:                 # longest first across all codes: "TWICE DAILY" before "DAILY"
+            pat = " " + v + " "
+            n = t.count(pat)
+            if n:
+                counts[code][v] += n
+                t = t.replace(pat, "  ")
+    forms = {}
+    for code, c in counts.items():
+        best = max(c.items(), key=lambda kv: kv[1])
+        if best[1] >= 15:                                             # enough evidence to trust the pharmacy's habit
+            forms[code] = best[0]
+    return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total}
+
+
 def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dict[str, Any]:
     """Check one OCR'd prescription against Kroll and say what Kroll knows: the doctor (by licence, else by name), the
     drug products (DIN candidates, which one this patient had before), and the patient's last Rx of it. Read-only.
@@ -3245,6 +3321,23 @@ def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dic
     return out
 
 
+def _drug_sigs(db: "KrollDB", cur, drug_ids: List[Any]) -> List[Dict[str, Any]]:
+    """The sigs this pharmacy has actually typed for these Kroll products (last 24 months), most used first."""
+    r = db.cfg.rx_schema
+    if not drug_ids or not (r.get("rx_table") and r.get("rx_drug_id") and r.get("rx_sig")):
+        return []
+    try:
+        marks = ",".join("?" for _ in drug_ids)
+        when = f" AND [{r['rx_created']}] >= DATEADD(month, -24, GETDATE())" if r.get("rx_created") else ""
+        cur.execute(f"SELECT TOP 4 [{r['rx_sig']}], COUNT(*) AS n FROM {r['rx_table']} WITH (NOLOCK) "
+                    f"WHERE [{r['rx_drug_id']}] IN ({marks}) AND [{r['rx_sig']}] IS NOT NULL AND LEN([{r['rx_sig']}]) > 2{when} "
+                    f"GROUP BY [{r['rx_sig']}] ORDER BY COUNT(*) DESC", tuple(drug_ids))
+        return [{"sig": str(x[0]).strip()[:300], "n": int(x[1])} for x in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("pharmflow").debug("drug sigs skipped: %s", exc)
+        return []
+
+
 def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
     """DIN candidates for one medication on the fax, the pick (if clear), the patient's last Rx of it, and the DIN to auto-fill."""
     rx = db.cfg.rx_schema
@@ -3288,7 +3381,8 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
         pick, reason = exact[0]["din"], f"same name, strength and form; the one this pharmacy dispenses most ({exact[0]['uses']} in 12 months)"
     elif len(out_c) == 1 and cands[0].get("level", 3) <= 2:
         pick, reason = out_c[0]["din"], "only matching product in Kroll (form not confirmed)"
-    drug = {"candidates": out_c, "pick": pick, "reason": reason, "replaces": fax_din if (pick and fax_din and not in_kroll) else ""}
+    drug = {"candidates": out_c, "pick": pick, "reason": reason, "replaces": fax_din if (pick and fax_din and not in_kroll) else "",
+            "sigs": _drug_sigs(db, cur, [c["drug_id"] for c in (cands[:8] if not exact else [c for c in cands[:8] if c.get("level", 1) == 1])])}
     # The DIN on a fax is often misread or invented: Kroll's exact product wins unless the fax DIN IS a Kroll product.
     fill_din = pick if (pick and not in_kroll) else ""
     if hist:

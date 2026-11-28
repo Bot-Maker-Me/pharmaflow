@@ -136,7 +136,12 @@ export default async function handler(req, res) {
         const wanted = q.get("day") === "today" ? all.filter((r) => (r.received_label || "").startsWith(today)) : all;
         const faxes = await signImages(wanted.slice(0, 60), url, key);
         const todayCount = all.filter((r) => (r.received_label || "").startsWith(today)).length;
-        return send(res, 200, { ok: true, count: faxes.length, total: all.length, today_count: todayCount, today, rows: faxes });
+        let sigStyle = null;
+        try {
+          const sr = await fetch(`${url.replace(/\/$/, "")}/rest/v1/sig_style?select=style&limit=1`, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+          if (sr.ok) sigStyle = (await sr.json())[0]?.style ?? null;
+        } catch { /* style is optional */ }
+        return send(res, 200, { ok: true, count: faxes.length, total: all.length, today_count: todayCount, today, rows: faxes, sig_style: sigStyle });
       }
       const status = q.get("status") || "received";
       if (!STATUSES.includes(status)) return send(res, 400, { error: "Invalid status" });

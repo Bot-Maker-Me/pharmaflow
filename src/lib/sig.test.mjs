@@ -42,3 +42,25 @@ test("empty / no frequency is not confident", () => {
 test("dose unit from the drug name when the sig has none", () => {
   assert.equal(normalizeSig("1 daily", { drug: "Metformin 500 mg tablet" }).sig, "1 TAB PO OD");
 });
+
+test("pharmacy style: spelling learned from its own finished sigs", () => {
+  const style = { forms: { OD: "DAILY", PO: "BY MOUTH", TAB: "TABLETS", BID: "TWICE DAILY" }, take: true, upper: true, samples: 5000 };
+  assert.equal(normalizeSig("1 tab po qd", { style }).sig, "TAKE 1 TABLET BY MOUTH DAILY");
+  assert.equal(normalizeSig("2 tabs bid", { style }).sig, "TAKE 2 TABLETS BY MOUTH TWICE DAILY");
+  assert.equal(normalizeSig("1 tab po qd", { style }).source, "style");
+});
+test("pharmacy history: same meaning reuses the pharmacy's own earlier sig word for word", () => {
+  const known = ["TAKE ONE TABLET BY MOUTH ONCE A DAY IN THE MORNING"];
+  const r = normalizeSig("1 tab qam for 1 year", { known, style: null });
+  assert.equal(r.sig, "TAKE 1 TABLET BY MOUTH ONCE A DAY IN THE MORNING".replace("1 TABLET", "ONE TABLET"));
+  assert.equal(r.source, "history");
+});
+test("history is never used when the meaning differs (dose / frequency)", () => {
+  const r = normalizeSig("2 tab po bid", { known: ["TAKE 1 TABLET BY MOUTH DAILY"], style: null });
+  assert.equal(r.sig, "2 TAB PO BID");
+  assert.equal(r.source, "standard");
+});
+test("LU code of the fax is kept, the old one dropped", () => {
+  const r = normalizeSig("1 tab daily LU=458", { known: ["1 TAB PO OD LU=111"], style: null });
+  assert.equal(r.sig, "1 TAB PO OD LU=458");
+});

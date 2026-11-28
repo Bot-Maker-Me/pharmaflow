@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/store/app-store";
-import { normalizeSig } from "@/lib/sig";
+import { normalizeSig, setSigStyle, type SigStyle } from "@/lib/sig";
 
 interface FaxMed {
   drug_name?: string;
@@ -29,8 +29,8 @@ interface FaxRow {
   kroll_patient?: { status: "exact" | "corrected" | "ambiguous" | "none"; first: string; last: string; score: number; n_dob: number; dob_swapped: boolean; dob?: string; matched_by?: "dob" | "name" | "address" | "name+address"; tie_broken?: boolean; candidates?: Array<{ first: string; last: string; score: number }> } | null;
   kroll_enrich?: {
     doctor?: { status: "found" | "by_name" | "by_address" | "several" | "none"; first: string; last: string; licence: string; name_ok: boolean | null };
-    meds?: Array<{ drug: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string }; last_rx: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null; din_fill: string }>;
-    drug?: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string };
+    meds?: Array<{ drug: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }> }; last_rx: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null; din_fill: string }>;
+    drug?: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }> };
     last_rx?: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null;
     fills?: { licence?: string; din?: string; doctor_name?: string };
   } | null;
@@ -123,7 +123,8 @@ export default function Intake() {
       ]);
       if (shown.status === 401) throw new Error("Wrong access token (Settings)");
       if (!shown.ok) throw new Error(`Server returned ${shown.status}`);
-      const data = (await shown.json()) as { rows: FaxRow[]; total?: number; today_count?: number };
+      const data = (await shown.json()) as { rows: FaxRow[]; total?: number; today_count?: number; sig_style?: SigStyle | null };
+      setSigStyle(data.sig_style);
       setRows(data.rows);
       if (tab === "new") {
         setTodayCount(data.today_count ?? null);
@@ -187,10 +188,16 @@ export default function Intake() {
       const fillDin = en?.fills?.din && en.fills.din !== faxDin ? en.fills.din : "";
       const fillLic = !s?.prescriber?.license_number && en?.fills?.licence ? en.fills.licence : "";
       const fillDoc = en?.fills?.doctor_name || "";
-      const ns0 = normalizeSig(m?.sig || "", { drug: m?.drug_name });
+      const knownFor = (i: number): string[] => {
+        const em = en?.meds?.[i];
+        const lr0 = em?.last_rx ?? (i === 0 ? en?.last_rx : null);
+        const ds = em?.drug?.sigs ?? (i === 0 ? en?.drug?.sigs : undefined) ?? [];
+        return [lr0?.sig, ...ds.map((x) => x.sig)].filter((x): x is string => Boolean(x));
+      };
+      const ns0 = normalizeSig(m?.sig || "", { drug: m?.drug_name, known: knownFor(0) });
       const sigFlags = (label: string, raw: string | undefined, n: ReturnType<typeof normalizeSig>): string[] => {
         const f: string[] = [];
-        if (raw && n.sig && n.sig.replace(/\s+/g, " ") !== raw.toUpperCase().replace(/\s+/g, " ")) f.push(`${label}Sig written as "${raw.trim()}" - typed as "${n.sig}"`);
+        if (raw && n.sig && n.sig.replace(/\s+/g, " ") !== raw.toUpperCase().replace(/\s+/g, " ")) f.push(`${label}Sig written as "${raw.trim()}" - typed as "${n.sig}"${n.source === "history" ? " (same meaning as a sig your pharmacy already used for this drug)" : n.source === "style" ? " (your pharmacy's usual wording)" : ""}`);
         if (n.note) f.push(`${label}Prescriber's note to the pharmacist (not in the sig): ${n.note}`);
         if (n.dropped.length) f.push(`${label}Left out of the sig: ${n.dropped.join(", ")}`);
         n.warnings.forEach((w) => f.push(`${label}${w}`));
@@ -217,7 +224,7 @@ export default function Intake() {
             strength: mx?.strength || "",
             quantity: Number(mx?.quantity) || 0,
             refills: Number(mx?.refills) || 0,
-            sig: normalizeSig(mx?.sig || "", { drug: mx?.drug_name }).sig || mx?.sig || "",
+            sig: normalizeSig(mx?.sig || "", { drug: mx?.drug_name, known: knownFor(i + 1) }).sig || mx?.sig || "",
             is_compound: Boolean(mx?.is_compound),
             ...(em?.drug?.candidates?.length && (!dinX || fillX) ? {
               din_source: fillX ? "kroll_unique_match" : "kroll_candidates",
@@ -249,7 +256,7 @@ export default function Intake() {
           ...(useKroll && s?.patient?.dob && kp.dob && kp.matched_by !== "dob" && kp.dob !== s.patient.dob ? [`Date of birth on the fax (${s.patient.dob}) differs from Kroll (${kp.dob}) - check the patient`] : []),
           ...(fillDoc ? [`Doctor name on the fax ("${s?.prescriber?.name}") replaced by Kroll's "${fillDoc}", found by the clinic's phone / fax / address - check it`] : []),
           ...sigFlags("", m?.sig, ns0),
-          ...(s?.medications ?? []).slice(1).flatMap((mx) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name }))),
+          ...(s?.medications ?? []).slice(1).flatMap((mx, i) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name, known: knownFor(i + 1) }))),
           ...(fillLic ? [`Licence ${fillLic} filled in from Kroll (Dr ${dr?.first} ${dr?.last}, found by name) - the fax had none`] : []),
           ...(fillDin ? [`DIN ${fillDin} taken from Kroll (${en?.drug?.reason})${faxDin ? `; replaces ${faxDin} read from the fax, which is not a Kroll product` : ""} - check it is the product you want`] : []),
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),
@@ -308,8 +315,10 @@ export default function Intake() {
       if (en.fills?.doctor_name && existing.prescriber.name === fax.ocr?.scripts?.[0]?.prescriber?.name) updatePrescriber(existing.id, { name: en.fills.doctor_name });
       if (en.fills?.licence && !existing.prescriber.license_number) updatePrescriber(existing.id, { license_number: en.fills.licence });
       existing.medications.forEach((med, i) => {
+        const em2 = en.meds?.[i];
+        const knownFor2 = (_i: number): string[] => [em2?.last_rx?.sig, ...(em2?.drug?.sigs ?? []).map((x) => x.sig)].filter((x): x is string => Boolean(x));
         const raw = faxMeds[i]?.sig || "";
-        const ns = normalizeSig(raw, { drug: med.drug_name }).sig;
+        const ns = normalizeSig(raw, { drug: med.drug_name, known: knownFor2(i) }).sig;
         if (raw && ns && med.sig === raw && ns !== raw) updateMedication(existing.id, med.id, { sig: ns });
         const f = en.meds?.[i]?.din_fill || (i === 0 ? en.fills?.din : "");
         const rep = en.meds?.[i]?.drug?.replaces || "";
