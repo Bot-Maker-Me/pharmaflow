@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.14"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.15"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1313,8 +1313,8 @@ class KrollDB:
         marks = ",".join("?" for _ in wanted)
         cur = self.ensure().cursor()
         try:
-            cur.execute(f"SELECT TOP 1 1 FROM {r['rx_table']} x WITH (NOLOCK) JOIN {ds['drug_table']} d WITH (NOLOCK) ON d.[{ds['drug_id']}] = x.{r['rx_drug_id']} "
-                        f"WHERE x.{r['rx_pat_id']} = ? AND x.{r['rx_created']} >= ? AND RIGHT('00000000' + LTRIM(RTRIM(CAST(d.[{ds['drug_din']}] AS varchar(20)))), 8) IN ({marks})",
+            cur.execute(f"SELECT TOP 1 1 FROM {r['rx_table']} x WITH (NOLOCK) JOIN {ds['drug_table']} d WITH (NOLOCK) ON d.[{ds['drug_id']}] = x.[{r['rx_drug_id']}] "
+                        f"WHERE x.[{r['rx_pat_id']}] = ? AND x.[{r['rx_created']}] >= ? AND RIGHT('00000000' + LTRIM(RTRIM(CAST(d.[{ds['drug_din']}] AS varchar(20)))), 8) IN ({marks})",
                         (pat_id, since, *wanted))
             return cur.fetchone() is not None
         finally:
@@ -2647,7 +2647,7 @@ class PharmFlowAgent:
         try:                                                     # staff already entered it in Kroll (fax left unread)? then it is done
             filled = []
             for item in self.cloud.get_open_faxes():
-                since = dt.datetime.strptime(str(item["received"])[:19], "%Y-%m-%d %H:%M:%S")
+                since = dt.datetime.strptime(str(item["received"])[:10], "%Y-%m-%d")   # Kroll's fill date may carry no time of day
                 if all(self.db.rx_filled_since(item["pat_id"], dins, since) for dins in item["meds"]):
                     filled.append(int(item["mail_id"]))
             if filled and self.cloud.push_kroll_filled(filled):
