@@ -69,7 +69,7 @@ export function registerFinalSig(sig: string): void {
 }
 
 const WORD_NUM: Record<string, string> = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10", half: "1/2" };
-const FILLER = new Set(["take", "takes", "use", "give", "administer", "swallow", "please", "the", "a", "an", "of", "each", "time", "every", "and", "then", "to", "in", "into", "on", "at", "by", "with", "for", "is", "per", "as", "directed", "orally", "oral", "mouth", "daily", "day", "times", "x"]);
+const FILLER = new Set(["take", "tk", "takes", "use", "give", "administer", "swallow", "please", "the", "a", "an", "of", "each", "time", "every", "and", "then", "to", "in", "into", "on", "at", "by", "with", "for", "is", "per", "as", "directed", "orally", "oral", "mouth", "daily", "day", "times", "x"]);
 
 /**
  * Turn what the prescriber wrote ("Take 3 TABLETS at 8 P.M. for 1 year", "1 tab po qd", "one cap 2 times a day") into the
@@ -106,6 +106,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   let lu = "";
   t = t.replace(/[(\[]?\s*\bLU\s*[:=]?\s*(?:CODE\s*[:=]?\s*)?\d+\s*[)\]]?/i, (m) => { lu = m.replace(/[()\[\]]/g, "").trim().toUpperCase(); return " "; });
 
+  const verbatim = [t.replace(/\s+/g, " ").trim().toUpperCase(), lu].filter(Boolean).join(" ");   // the wording as written (for sigs we cannot convert)
   t = t.toLowerCase()
     .replace(/\b((?:[a-z]\.){2,4})/g, (m) => m.replace(/\./g, ""))        // p.o. b.i.d. p.m.
     .replace(/[,;]+/g, " ")
@@ -190,6 +191,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   let unit = "";
   const unitRe = /\b(tablets?|tabs?|capsules?|caps?|puffs?|pfs|sprays?|drops?|gtt|patch(?:es)?|units?|ml|mls|mg|mcg|g|suppositor(?:y|ies)|supp|sachets?|applications?|lozenges?|inhalations?)\b/;
   const dRe = new RegExp(`(\\d+(?:\\.\\d+)?(?:\\s*-\\s*\\d+(?:\\.\\d+)?)?|\\d+\\s*/\\s*\\d+)\\s*${unitRe.source}`);
+  if (/\btake\b/.test(t)) t = t.replace(/(?<![\w.\/])(\d+(?:\.\d+)?)([tc])\b/, (_m, n, u) => ` ${n} ${u === "t" ? "tab" : "cap"} `);   // "TAKE 1T" = take 1 tablet
   const kc = take(/\bt\s?(\d+(?:\.\d+)?(?:\s*\/\s*\d+)?|ss)\s?([tc])\b/);   // Kroll shorthand: T3T = 3 tablets, T1C = 1 capsule
   const dd = kc ? null : take(dRe);
   if (kc) {
@@ -208,6 +210,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
     unit = /capsule|\bcap\b/.test(d) ? "CAP" : /tablet|\btab\b/.test(d) ? "TAB" : "";
     if (!unit) out.warnings.push("No unit (tablet / capsule ...) in the sig");
   }
+  if (freq === "UD" && !dose) route = "";                                   // "TAKE PO UD" means the same as "T UD"
   // oral solids are taken by mouth: the PMS sig always says so
   if (!route && (unit === "TAB" || unit === "CAP")) route = "PO";
 
@@ -253,6 +256,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
     const codeParts = [dose === "1/2" ? `TSS${unit === "TAB" ? "T" : "C"}` : `T${dose}${unit === "TAB" ? "T" : "C"}`, st.code_po && !/^AT /.test(when) ? spell("PO", "PO") : "", site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
       meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
     out.sig = codeParts.join(" ").replace(/\s{2,}/g, " ").trim();
+    if (!out.confident && rest.length >= 3) out.sig = verbatim;
     out.source = "style";
     registerFinalSig(out.sig);
     return out;
@@ -263,6 +267,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
     meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu,
   ].filter(Boolean);
   out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();
+  if (!out.confident && (!dose || rest.length >= 3 || (!unit && rest.length >= 1))) out.sig = verbatim;      // too little understood: keep the wording as written, staff check it
   out.source = st && Object.keys(F).length ? "style" : "standard";
   registerFinalSig(out.sig);
   return out;

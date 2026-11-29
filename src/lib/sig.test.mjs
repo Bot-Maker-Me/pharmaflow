@@ -117,3 +117,13 @@ test("half tablets, creams, eye drops and inhalers use the pharmacy's abbreviati
   assert.equal(normalizeSig("Inhale 2 puffs twice daily", { style: st, known: [] }).sig, "INH 2 PFS BID");
   assert.equal(normalizeSig("T SS OF A TAB PO DY", { style: null, known: [] }).key, normalizeSig("TSST PO QD", { style: null, known: [] }).key);
 });
+
+test("sigs that start with TAKE / TK, UD, and messy free text", async () => {
+  const { normalizeSig } = await import("./sig.ts");
+  const st = { forms: { OD: "QD", PO: "PO" }, take: false, upper: true, samples: 9000, code: true, code_po: true, time: "plain", dur: "fd", common: [{ s: "T UD", n: 99 }] };
+  assert.equal(normalizeSig("TAKE PO UD", { style: st, known: [] }).sig, "T UD");
+  assert.equal(normalizeSig("TAKE 1T PO QD", { style: st, known: [] }).sig, "T1T PO QD");
+  assert.equal(normalizeSig("TK 1 TAB PO BID", { style: st, known: [] }).sig, "T1T PO BID");
+  const messy = normalizeSig("TAKE 1 QAM & 1 HS", { style: st, known: [] });
+  assert.equal(messy.sig, "TAKE 1 QAM & 1 HS"); assert.equal(messy.confident, false);   // never a scrambled rewrite
+});
