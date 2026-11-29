@@ -260,7 +260,14 @@ async function handleKrollEnrich(body, res, cfg) {
     din: str(c.din, 12), name: str(c.name, 80), uses: Number(c.uses) || 0, in_history: Boolean(c.in_history),
   }));
   const cleanDrug = (dr) => ({
-    candidates: (Array.isArray(dr?.candidates) ? dr.candidates : []).slice(0, 5).map((c) => ({ din: str(c.din, 12), name: str(c.name, 80), uses: Number(c.uses) || 0, in_history: Boolean(c.in_history), exact: c.exact !== false })),
+    candidates: (Array.isArray(dr?.candidates) ? dr.candidates : []).slice(0, 8).map((c) => ({ din: str(c.din, 12), name: str(c.name, 80), uses: Number(c.uses) || 0, in_history: Boolean(c.in_history), exact: c.exact !== false, other_strength: c.other_strength === true })),
+    splits: (Array.isArray(dr?.splits) ? dr.splits : []).slice(0, 3).map((sp) => ({
+      dose: str(sp?.dose, 20),
+      pairs: (Array.isArray(sp?.pairs) ? sp.pairs : []).slice(0, 2).map((pr) => ({
+        n: Number(pr?.n) || 0,
+        parts: (Array.isArray(pr?.parts) ? pr.parts : []).slice(0, 2).map((pt) => ({ strength: str(pt?.strength, 20), din: str(pt?.din, 12), name: str(pt?.name, 80) })),
+      })),
+    })),
     pick: dr?.pick ? str(dr.pick, 12) : null, reason: str(dr?.reason, 120), replaces: str(dr?.replaces, 12),
     sigs: (Array.isArray(dr?.sigs) ? dr.sigs : []).slice(0, 4).map((x) => ({ sig: str(x?.sig, 300), n: Number(x?.n) || 0 })),
   });

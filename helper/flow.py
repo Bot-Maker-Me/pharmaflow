@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.10"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.11"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3682,6 +3682,87 @@ def split_regimen_report(db: "KrollDB", drug: str, out=print) -> None:
         cur.close()
 
 
+_PAIR_TTL_SEC = 6 * 3600
+
+
+def _mg(text: Any) -> Optional[float]:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(mcg|mg)\b", str(text or "").lower())
+    if not m:
+        return None
+    return float(m.group(1)) / (1000.0 if m.group(2) == "mcg" else 1.0)
+
+
+def split_pair_table(db: "KrollDB", word: str) -> Dict[Tuple[float, float], int]:
+    """How often (last 24 months) this pharmacy filled two strengths of a drug for the same patient on the same day:
+    {(smaller mg, larger mg): count}. This is how staff fill a dose that has no single product. Read-only, cached 6 h."""
+    cache = db.__dict__.setdefault("_pair_cache", {})
+    hit = cache.get(word)
+    if hit and time.time() - hit[0] < _PAIR_TTL_SEC:
+        return hit[1]
+    table: Dict[Tuple[float, float], int] = {}
+    ds = db._resolve_drug_schema() or {}
+    r = db.cfg.rx_schema
+    if all(ds.get(k) for k in ("drug_table", "drug_id", "drug_name", "drug_strength")) and all(
+            r.get(k) for k in ("rx_table", "rx_pat_id", "rx_drug_id", "rx_created")):
+        gen = f"[{ds['drug_name2']}]" if ds.get("drug_name2") else f"[{ds['drug_name']}]"
+        two = gen != f"[{ds['drug_name']}]"
+        like = f"(d.[{ds['drug_name']}] LIKE ? OR d.{gen} LIKE ?)" if two else f"d.[{ds['drug_name']}] LIKE ?"
+        lp = (f"%{word}%",) * (2 if two else 1)
+        rt, dt = r["rx_table"], ds["drug_table"]
+        pat, drg, created = (f"[{r[k]}]" for k in ("rx_pat_id", "rx_drug_id", "rx_created"))
+        sid, sstr = f"[{ds['drug_id']}]", f"[{ds['drug_strength']}]"
+        cur = db.ensure().cursor()
+        try:
+            cur.execute(f"SELECT d1.{sstr}, d2.{sstr}, COUNT(*) FROM {rt} a WITH (NOLOCK) "
+                        f"JOIN {rt} b WITH (NOLOCK) ON a.{pat} = b.{pat} AND CAST(a.{created} AS date) = CAST(b.{created} AS date) AND a.{drg} < b.{drg} "
+                        f"JOIN {dt} d1 WITH (NOLOCK) ON d1.{sid} = a.{drg} JOIN {dt} d2 WITH (NOLOCK) ON d2.{sid} = b.{drg} "
+                        f"WHERE {like.replace('d.', 'd1.')} AND {like.replace('d.', 'd2.')} AND a.{created} >= DATEADD(month, -24, GETDATE()) "
+                        f"GROUP BY d1.{sstr}, d2.{sstr}", lp * 2)
+            for a, b, n in cur.fetchall():
+                x, y = _mg(a), _mg(b)
+                if x and y:
+                    k = (min(x, y), max(x, y))
+                    table[k] = table.get(k, 0) + int(n)
+        except Exception as exc:  # noqa: BLE001
+            db.log.debug("split pair table failed: %s", exc)
+        finally:
+            cur.close()
+    cache[word] = (time.time(), table)
+    return table
+
+
+def dose_splits(db: "KrollDB", med: Dict[str, Any], min_count: int = 3) -> List[Dict[str, Any]]:
+    """For each mg dose written in the sig that no single Kroll product has, the two-strength combinations this pharmacy has
+    actually filled (375 mg = 300 + 75), with the DIN the pharmacy dispenses most at each strength. Suggestions only."""
+    name = str(med.get("drug_name") or "")
+    word = max((w for w in re.split(r"[^a-z]+", name.lower()) if w not in KrollDB._NOISE and len(w) > 4), key=len, default="")
+    if not word:
+        return []
+    doses: List[float] = []
+    for n, u in re.findall(r"(\d+(?:\.\d+)?)\s*(mcg|mg)\b", f"{med.get('sig') or ''} {med.get('strength') or ''}".lower()):
+        v = float(n) / (1000.0 if u == "mcg" else 1.0)
+        if v > 0 and v not in doses:
+            doses.append(v)
+    out: List[Dict[str, Any]] = []
+    for dose in doses[:3]:
+        if any(x.get("level", 1) == 1 for x in db.search_drugs(name, f"{dose:g} mg")):
+            continue                                        # a single product has this dose
+        table = split_pair_table(db, word)
+        pairs = sorted(((k, n) for k, n in table.items() if abs(k[0] + k[1] - dose) < 0.001 and n >= min_count), key=lambda kv: -kv[1])
+        found = []
+        for (a, b), n in pairs[:2]:
+            parts = []
+            for st in (a, b):
+                prod = next((x for x in db.search_drugs(name, f"{st:g} mg") if x.get("level", 1) == 1), None)
+                if prod:
+                    parts.append({"strength": f"{st:g} mg", "din": prod["din"], "name": prod["name"]})
+            if len(parts) == 2:
+                found.append({"n": n, "parts": parts})
+        if found:
+            out.append({"dose": f"{dose:g} mg", "pairs": found})
+    return out
+
+
 def clean_strength(text: Any) -> str:
     """The strength field must be the strength of ONE tablet / capsule ("60 mg", "125 mcg", "5/325 mg"). OCR sometimes puts the dosing
     in it ("375 mg at bedtime plus 100 mg in the afternoon"): that is a sig, not a strength, so it is ignored for the product search."""
@@ -3735,7 +3816,17 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
         pick, reason = exact[0]["din"], f"same name, strength and form; the one this pharmacy dispenses most ({exact[0]['uses']} in 12 months)"
     elif len(out_c) == 1 and cands[0].get("level", 3) <= 2:
         pick, reason = out_c[0]["din"], "only matching product in Kroll (form not confirmed)"
-    drug = {"candidates": out_c, "pick": pick, "reason": reason, "replaces": fax_din if (pick and fax_din and not in_kroll) else "",
+    splits: List[Dict[str, Any]] = []
+    try:
+        splits = dose_splits(db, med)
+    except Exception as exc:  # noqa: BLE001
+        db.log.debug("dose split failed: %s", exc)
+    for sp in splits:                                    # the part products first, so staff can click them
+        for pr in sp["pairs"]:
+            for part in pr["parts"]:
+                if not any(c["din"] == part["din"] for c in out_c):
+                    out_c.insert(0, {"din": part["din"], "name": part["name"], "uses": 0, "in_history": False, "exact": False, "other_strength": True})
+    drug = {"candidates": out_c, "splits": splits, "pick": pick, "reason": reason, "replaces": fax_din if (pick and fax_din and not in_kroll) else "",
             "sigs": _drug_sigs(db, cur, [c["drug_id"] for c in (cands[:8] if not exact else [c for c in cands[:8] if c.get("level", 1) == 1])])}
     # The DIN on a fax is often misread or invented: Kroll's exact product wins unless the fax DIN IS a Kroll product.
     fill_din = pick if (pick and not in_kroll) else ""

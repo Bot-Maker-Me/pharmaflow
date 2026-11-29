@@ -30,8 +30,8 @@ interface FaxRow {
   kroll_patient?: { status: "exact" | "corrected" | "ambiguous" | "none"; first: string; last: string; score: number; n_dob: number; dob_swapped: boolean; dob?: string; matched_by?: "dob" | "name" | "address" | "name+address"; tie_broken?: boolean; candidates?: Array<{ first: string; last: string; score: number }> } | null;
   kroll_enrich?: {
     doctor?: { status: "found" | "by_name" | "by_address" | "several" | "none"; first: string; last: string; licence: string; name_ok: boolean | null };
-    meds?: Array<{ drug: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }> }; last_rx: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null; din_fill: string }>;
-    drug?: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }> };
+    meds?: Array<{ drug: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }>; splits?: Array<{ dose: string; pairs: Array<{ n: number; parts: Array<{ strength: string; din: string; name: string }> }> }> }; last_rx: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null; din_fill: string }>;
+    drug?: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }>; splits?: Array<{ dose: string; pairs: Array<{ n: number; parts: Array<{ strength: string; din: string; name: string }> }> }> };
     last_rx?: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null;
     fills?: { licence?: string; din?: string; doctor_name?: string };
   } | null;
@@ -271,7 +271,11 @@ export default function Intake() {
             const sq = suggestQuantity(ns0.sig || m?.sig || "", days, { drug: m?.drug_name, strength: cleanStrength(m?.strength) });
             return [sq ? `No quantity on the fax, only ${days} days. ${ns0.sig} for ${days} days = ${sq.qty} - check it, then enter it` : `No quantity on the fax, only ${days} days - work out the quantity from the sig`];
           })(),
-          ...(en?.drug?.candidates?.length && en.drug.candidates.some((c) => (c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${cleanStrength(m?.strength) || "the strength on the fax"} - listing the strengths Kroll does have. Staff pick the product(s)`] : []),
+          ...(en?.drug?.splits ?? []).map((sp) => {
+            const pr = sp.pairs[0];
+            return `Kroll has no single ${sp.dose} ${m?.drug_name ?? ""} product. This pharmacy filled ${sp.dose} as ${pr.parts.map((p) => p.strength).join(" + ")} ${pr.n} times (24 months): DIN ${pr.parts.map((p) => p.din).join(" + ")}. Pharmacist decides`;
+          }),
+          ...(en?.drug?.candidates?.length && !(en.drug.splits ?? []).length && en.drug.candidates.some((c) => (c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${cleanStrength(m?.strength) || "the strength on the fax"} - listing the strengths Kroll does have. Staff pick the product(s)`] : []),
           ...(en?.drug?.candidates?.length && en.drug.candidates.every((c) => (c as { exact?: boolean }).exact === false && !(c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${m?.strength || "this strength"} - these are the same drug at that strength under other names. Staff pick the DIN`] : []),
           ...(en?.drug && !faxDin && !fillDin && en.drug.candidates.length > 1 ? [`${en.drug.candidates.length} Kroll products match this drug - staff pick the DIN`] : []),
           ...(lr ? [`Kroll's last Rx of this drug${lr.filled ? ` (${lr.filled})` : ""}: sig "${lr.sig ?? "?"}", qty ${lr.qty ?? "?"}, refills ${lr.refills ?? "?"}${m?.quantity && lr.qty != null && Number(lr.qty) !== Number(m.quantity) ? " - quantity differs from the fax" : ""}`] : []),
