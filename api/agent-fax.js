@@ -209,6 +209,51 @@ async function listUnresolved(req, res, cfg) {
   return send(res, resp.ok ? 200 : 502, { ok: resp.ok, items: resp.ok ? await resp.json() : [] });
 }
 
+/** GET ?open_faxes=1&store_id= -> pending prescription faxes with Kroll patient id and, per medication, every DIN that would count as "filled" (agent-only). */
+async function listOpenForFilledCheck(req, res, cfg) {
+  const q = new URL(req.url, "http://x").searchParams;
+  const storeId = String(q.get("store_id") || "default").slice(0, 64);
+  if (!cfg) return send(res, 200, { ok: true, items: [] });
+  const params = new URLSearchParams({
+    store_id: `eq.${storeId}`, is_prescription: "eq.true", status: "eq.new", select: "mail_id,received_label,ocr,kroll_patient,kroll_enrich",
+    order: "mail_id.desc", limit: "300",
+  });
+  const resp = await fetch(`${cfg.url}/rest/v1/inbound_faxes?${params}&or=(kroll_state.is.null,kroll_state.eq.pending)`, { headers: sbHeaders(cfg.key) });
+  if (!resp.ok) return send(res, 502, { ok: false, items: [] });
+  const din = (v) => String(v ?? "").replace(/\D/g, "");
+  const items = [];
+  for (const row of await resp.json()) {
+    const kp = row.kroll_patient;
+    const pat = Number(kp?.pat_id);
+    const meds = row.ocr?.scripts?.[0]?.medications;
+    if (!(kp && ["exact", "corrected"].includes(kp.status) && Number.isSafeInteger(pat) && pat > 0 && Array.isArray(meds) && meds.length && row.received_label)) continue;
+    const en = row.kroll_enrich || {};
+    const sets = meds.map((m, i) => {
+      const dr = en.meds?.[i]?.drug ?? (i === 0 ? en.drug : null);
+      const out = new Set([din(m?.din), din(en.meds?.[i]?.din_fill), i === 0 ? din(en.fills?.din) : ""]);
+      for (const c of dr?.candidates || []) if (c.exact !== false && !c.other_strength) out.add(din(c.din));
+      for (const sp of dr?.splits || []) for (const pr of sp.pairs || []) for (const pt of pr.parts || []) out.add(din(pt.din));
+      out.delete("");
+      return [...out].slice(0, 12);
+    });
+    if (sets.some((a) => !a.length)) continue;
+    items.push({ mail_id: row.mail_id, received: row.received_label, pat_id: pat, meds: sets });
+  }
+  return send(res, 200, { ok: true, items });
+}
+
+/** POST { type:"kroll_filled", store_id, ids:[mail_id] } - the agent found the Rx in Kroll for these pending faxes; hide them from To do. */
+async function handleKrollFilled(body, res, cfg) {
+  if (!cfg) return send(res, 503, { error: "Database not configured" });
+  const storeId = String(body.store_id || "default").slice(0, 64);
+  const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 300);
+  if (!ids.length) return send(res, 200, { ok: true, n: 0 });
+  const r = await fetch(`${cfg.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=in.(${ids.join(",")})&status=eq.new`, {
+    method: "PATCH", headers: sbHeaders(cfg.key, { Prefer: "return=minimal" }), body: JSON.stringify({ kroll_state: "filled" }),
+  });
+  return send(res, r.ok ? 200 : 502, { ok: r.ok, n: ids.length });
+}
+
 /** POST { type:"kroll_patient", store_id, mail_id, kroll_patient:{status,pat_id,first,last,score,n_dob,dob_swapped} } */
 async function handleKrollPatient(body, res, cfg) {
   const mailId = Number(body.mail_id);
@@ -303,7 +348,7 @@ async function handleKrollPending(body, res, cfg) {
   const patch = (q, state) => fetch(`${base}&${q}`, { method: "PATCH", headers: hdr, body: JSON.stringify({ kroll_state: state }) });
   const list = ids.join(",");
   const calls = [];
-  if (ids.length) calls.push(patch(`mail_id=in.(${list})`, "pending"));
+  if (ids.length) calls.push(patch(`mail_id=in.(${list})&or=(kroll_state.is.null,kroll_state.eq.pending,kroll_state.eq.processed)`, "pending"));
   calls.push(patch(`received_label=lt.${encodeURIComponent(since)}${ids.length ? `&mail_id=not.in.(${list})` : ""}&or=(kroll_state.is.null,kroll_state.eq.pending)`, "processed"));
   calls.push(patch(`received_label=gte.${encodeURIComponent(since)}${ids.length ? `&mail_id=not.in.(${list})` : ""}&or=(kroll_state.is.null,kroll_state.eq.pending)`, "processed"));
   const results = await Promise.all(calls);
@@ -318,6 +363,7 @@ export default async function handler(req, res) {
   if (!keyMatches(req.headers["x-api-key"], expected)) return send(res, 401, { error: "Unauthorized" });
   if (req.method === "GET") {
     const q = new URL(req.url, "http://x").searchParams;
+    if (q.get("open_faxes")) return listOpenForFilledCheck(req, res, supabaseConfig());
     if (q.get("unresolved")) return listUnresolved(req, res, supabaseConfig());
     return q.get("recent") ? listRecentScripts(req, res, supabaseConfig()) : listPendingLearn(req, res, supabaseConfig());
   }
@@ -329,6 +375,7 @@ export default async function handler(req, res) {
   if (body?.type === "sig_style") return handleSigStyle(body, res, supabaseConfig());
   if (body?.type === "kroll_enrich") return handleKrollEnrich(body, res, supabaseConfig());
   if (body?.type === "kroll_patient") return handleKrollPatient(body, res, supabaseConfig());
+  if (body?.type === "kroll_filled") return handleKrollFilled(body, res, supabaseConfig());
   if (body?.type === "kroll_pending") return handleKrollPending(body, res, supabaseConfig());
   if (body?.type === "fax_result") return handleFaxResult(body, res, supabaseConfig());
   const mailId = Number(body?.mail_id);

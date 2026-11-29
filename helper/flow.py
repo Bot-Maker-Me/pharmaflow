@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.13"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.14"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1304,6 +1304,22 @@ class KrollDB:
         din = self._din8(row[0])
         return {"din": din, "name": str(row[1] or "").strip()} if (din or row[1]) else None
 
+    def rx_filled_since(self, pat_id: Any, dins: List[str], since: Any) -> bool:
+        """Has this patient got a prescription for one of these DINs entered in Kroll on/after `since`? (read-only)"""
+        r, ds = self.cfg.rx_schema, self._resolve_drug_schema()
+        wanted = [d for d in (self._din8(x) for x in dins) if d]
+        if not (ds and wanted and r.get("rx_table") and r.get("rx_pat_id") and r.get("rx_drug_id") and r.get("rx_created")):
+            return False
+        marks = ",".join("?" for _ in wanted)
+        cur = self.ensure().cursor()
+        try:
+            cur.execute(f"SELECT TOP 1 1 FROM {r['rx_table']} x WITH (NOLOCK) JOIN {ds['drug_table']} d WITH (NOLOCK) ON d.[{ds['drug_id']}] = x.{r['rx_drug_id']} "
+                        f"WHERE x.{r['rx_pat_id']} = ? AND x.{r['rx_created']} >= ? AND RIGHT('00000000' + LTRIM(RTRIM(CAST(d.[{ds['drug_din']}] AS varchar(20)))), 8) IN ({marks})",
+                        (pat_id, since, *wanted))
+            return cur.fetchone() is not None
+        finally:
+            cur.close()
+
     def columns(self, table: str) -> Dict[str, str]:
         """{UPPER: real name} of a table's columns (cached). Empty dict if it can't be read."""
         cache = self.__dict__.setdefault("_cols", {})
@@ -1926,6 +1942,22 @@ class CloudClient:
             resp = self.session.post(self._sibling("agent-fax"), json={
                 "type": "kroll_pending", "store_id": self.cfg.store_id, "ids": ids, "since_label": since_label},
                 timeout=CLOUD_TIMEOUT_SEC)
+            return 200 <= resp.status_code < 300
+        except requests.RequestException:
+            return False
+
+    def get_open_faxes(self) -> List[Dict[str, Any]]:
+        """Pending prescription faxes with the Kroll patient and the DINs that would count as filled."""
+        try:
+            resp = self.session.get(self._sibling("agent-fax"), params={"open_faxes": 1, "store_id": self.cfg.store_id}, timeout=CLOUD_TIMEOUT_SEC)
+            return list(resp.json().get("items") or []) if resp.status_code == 200 else []
+        except (requests.RequestException, ValueError):
+            return []
+
+    def push_kroll_filled(self, ids: List[int]) -> bool:
+        try:
+            resp = self.session.post(self._sibling("agent-fax"), json={"type": "kroll_filled", "store_id": self.cfg.store_id, "ids": ids},
+                                     timeout=CLOUD_TIMEOUT_SEC)
             return 200 <= resp.status_code < 300
         except requests.RequestException:
             return False
@@ -2612,6 +2644,16 @@ class PharmFlowAgent:
                 self.log.info("Kroll Pending list: %d fax(es)", len(ids))
         except Exception as exc:                                 # never block fax reading on this
             self.log.warning("Could not read Kroll's pending list: %s", str(exc)[:120])
+        try:                                                     # staff already entered it in Kroll (fax left unread)? then it is done
+            filled = []
+            for item in self.cloud.get_open_faxes():
+                since = dt.datetime.strptime(str(item["received"])[:19], "%Y-%m-%d %H:%M:%S")
+                if all(self.db.rx_filled_since(item["pat_id"], dins, since) for dins in item["meds"]):
+                    filled.append(int(item["mail_id"]))
+            if filled and self.cloud.push_kroll_filled(filled):
+                self.log.info("%d fax(es) already entered in Kroll: removed from To do (Mail=%s)", len(filled), ",".join(map(str, filled[:10])))
+        except Exception as exc:
+            self.log.warning("Filled-in-Kroll check skipped: %s", str(exc)[:120])
         try:                                                     # who is the real Kroll patient on each new fax?
             for item in self.cloud.get_unresolved_faxes(10):
                 script = ((item.get("ocr") or {}).get("scripts") or [{}])[0]
