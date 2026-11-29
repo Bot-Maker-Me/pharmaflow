@@ -231,7 +231,7 @@ async function listOpenForFilledCheck(req, res, cfg) {
     const sets = meds.map((m, i) => {
       const dr = en.meds?.[i]?.drug ?? (i === 0 ? en.drug : null);
       const out = new Set([din(m?.din), din(en.meds?.[i]?.din_fill), i === 0 ? din(en.fills?.din) : ""]);
-      for (const c of dr?.candidates || []) if (c.exact !== false && !c.other_strength) out.add(din(c.din));
+      for (const c of dr?.candidates || []) if (!c.other_strength) out.add(din(c.din));   // same drug and strength under another brand counts as filled too
       for (const sp of dr?.splits || []) for (const pr of sp.pairs || []) for (const pt of pr.parts || []) out.add(din(pt.din));
       out.delete("");
       return [...out].slice(0, 12);
