@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.9"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.10"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3625,6 +3625,63 @@ def _drug_sigs(db: "KrollDB", cur, drug_ids: List[Any]) -> List[Dict[str, Any]]:
         return []
 
 
+def split_regimen_report(db: "KrollDB", drug: str, out=print) -> None:
+    """Read-only. Shows how staff fill doses that Kroll has no single product for. Prints counts and sig patterns (digits as #) only."""
+    ds = db._resolve_drug_schema() or {}
+    r = db.cfg.rx_schema
+    need = ("drug_table", "drug_id", "drug_name", "drug_strength")
+    if not all(ds.get(k) for k in need) or not all(r.get(k) for k in ("rx_table", "rx_pat_id", "rx_drug_id", "rx_created", "rx_sig")):
+        out("Drug / Rx table columns are not all known (check [RxSchema] / --discover); cannot run.")
+        return
+    word = re.sub(r"[^a-z]", "", str(drug).lower())
+    if len(word) < 4:
+        out("Give the drug name, e.g. --split-test pregabalin")
+        return
+    gen = f"[{ds['drug_name2']}]" if ds.get("drug_name2") else f"[{ds['drug_name']}]"
+    like = f"(d.[{ds['drug_name']}] LIKE ? OR d.{gen} LIKE ?)" if gen != f"[{ds['drug_name']}]" else f"d.[{ds['drug_name']}] LIKE ?"
+    lp = (f"%{word}%",) * (2 if gen != f"[{ds['drug_name']}]" else 1)
+    rt, dt = r["rx_table"], ds["drug_table"]
+    pat, drg, created, sig = (f"[{r[k]}]" for k in ("rx_pat_id", "rx_drug_id", "rx_created", "rx_sig"))
+    sid, sstr = f"[{ds['drug_id']}]", f"[{ds['drug_strength']}]"
+    cur = db.ensure().cursor()
+    try:
+        def pat_sig(v: Any) -> str:
+            return re.sub(r"\d+(?:\.\d+)?", "#", " ".join(str(v or "").upper().split()))[:70]
+
+        cur.execute(f"SELECT d.{sstr}, COUNT(*) FROM {rt} x WITH (NOLOCK) JOIN {dt} d WITH (NOLOCK) ON d.{sid} = x.{drg} "
+                    f"WHERE {like} AND x.{created} >= DATEADD(month, -24, GETDATE()) GROUP BY d.{sstr} ORDER BY COUNT(*) DESC", lp)
+        out(f"Strengths of '{word}' filled in the last 24 months (Rx count):")
+        for strg, n in cur.fetchall():
+            out(f"  {str(strg).strip():>14}  {n}")
+
+        cur.execute(f"SELECT TOP 15 d1.{sstr}, d2.{sstr}, COUNT(*) FROM {rt} a WITH (NOLOCK) "
+                    f"JOIN {rt} b WITH (NOLOCK) ON a.{pat} = b.{pat} AND CAST(a.{created} AS date) = CAST(b.{created} AS date) AND a.{drg} < b.{drg} "
+                    f"JOIN {dt} d1 WITH (NOLOCK) ON d1.{sid} = a.{drg} JOIN {dt} d2 WITH (NOLOCK) ON d2.{sid} = b.{drg} "
+                    f"WHERE {like.replace('d.', 'd1.')} AND {like.replace('d.', 'd2.')} AND a.{created} >= DATEADD(month, -24, GETDATE()) "
+                    f"GROUP BY d1.{sstr}, d2.{sstr} ORDER BY COUNT(*) DESC", lp * 2)
+        pairs = cur.fetchall()
+        out("\nSame patient, same day, two strengths of this drug (a split dose filled as two Rx):")
+        for a, b, n in pairs or []:
+            out(f"  {str(a).strip():>10} + {str(b).strip():<10}  {n} time(s)")
+        if not pairs:
+            out("  none found: this pharmacy does not split a dose across two Rx lines")
+
+        cur.execute(f"SELECT TOP 4000 x.{sig} FROM {rt} x WITH (NOLOCK) JOIN {dt} d WITH (NOLOCK) ON d.{sid} = x.{drg} "
+                    f"WHERE {like} AND x.{created} >= DATEADD(month, -24, GETDATE()) AND (x.{sig} LIKE '%+%' OR x.{sig} LIKE '% AND %' OR x.{sig} LIKE '%&%') "
+                    f"ORDER BY x.{created} DESC", lp)
+        counts: Dict[str, int] = {}
+        for (sg,) in cur.fetchall():
+            k = pat_sig(sg)
+            counts[k] = counts.get(k, 0) + 1
+        out("\nSigs written for this drug that combine two strengths in ONE Rx ('+' / 'AND'), digits shown as #:")
+        for k, n in sorted(counts.items(), key=lambda kv: -kv[1])[:12]:
+            out(f"  {n:>5}  {k}")
+        if not counts:
+            out("  none found")
+    finally:
+        cur.close()
+
+
 def clean_strength(text: Any) -> str:
     """The strength field must be the strength of ONE tablet / capsule ("60 mg", "125 mcg", "5/325 mg"). OCR sometimes puts the dosing
     in it ("375 mg at bedtime plus 100 mg in the afternoon"): that is a sig, not a strength, so it is ignored for the product search."""
@@ -3853,6 +3910,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="read every finished Rx sig (counted in SQL), print how many were read, the most common sig patterns (digits as #) and the learned style, then exit (no patient data)")
     parser.add_argument("--drug-test", nargs="+", metavar="TEXT",
                         help="show how Kroll's drug table names a drug, e.g. --drug-test candesartan 4 mg (drug names only)")
+    parser.add_argument("--split-test", metavar="DRUG",
+                        help="how the pharmacy fills a dose that has no single product (e.g. pregabalin 375 mg = 300 + 75): strengths dispensed, "
+                             "same-day multi-strength fills and their sigs, last 24 months (counts and sig patterns only, no patient data)")
     parser.add_argument("--test", action="store_true", help="connect, poll once, print counts, exit")
     args = parser.parse_args(argv)
 
@@ -3898,6 +3958,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print("per-drug sig lookup works:", [tuple(x) for x in n.fetchall()])
         except Exception as exc:  # noqa: BLE001
             print("per-drug sig lookup FAILED:", exc)
+        return 0
+
+    if args.split_test:
+        logger = setup_logging(cfg.agent_version)
+        db = KrollDB(cfg, logger)
+        split_regimen_report(db, args.split_test)
         return 0
 
     if args.drug_test:
