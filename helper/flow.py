@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.2"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.3"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3266,66 +3266,78 @@ SIG_STYLE_VARIANTS: Dict[str, List[str]] = {
 _SIG_VARIANTS_LONGEST_FIRST = sorted(((v, c) for c, vs in SIG_STYLE_VARIANTS.items() for v in vs), key=lambda x: -len(x[0]))
 
 
-def read_sig_history(cur, rx: Dict[str, str]) -> List[str]:
-    """Every distinct sig the pharmacy ever finished with how often it was used, counted inside SQL Server (fast, whole history).
-    Returned as a list with each sig repeated by its count, so learn_sig_style sees the real proportions."""
+RECENT_MONTHS = 12        # sigs typed in the last year count RECENT_WEIGHT times as much as older ones
+RECENT_WEIGHT = 5
+
+
+def read_sig_history(cur, rx: Dict[str, str]) -> List[Any]:
+    """Every sig the pharmacy ever finished (used at least 5 times), counted inside SQL Server: the whole history, but what was typed in
+    the last year counts RECENT_WEIGHT times as much, so the style follows how the pharmacy writes TODAY. Returns (sig, weight) pairs."""
     sg = f"CAST([{rx['rx_sig']}] AS varchar(300))"
     try:
-        cur.execute(f"SELECT TOP 8000 {sg}, COUNT(*) FROM {rx['rx_table']} WITH (NOLOCK) WHERE [{rx['rx_sig']}] IS NOT NULL "
-                    f"AND LEN({sg}) > 2 GROUP BY {sg} ORDER BY COUNT(*) DESC")
-        rows = [(str(a), int(b)) for a, b in cur.fetchall()]
+        if rx.get("rx_created"):
+            recent = f"SUM(CASE WHEN [{rx['rx_created']}] >= DATEADD(month, -{RECENT_MONTHS}, GETDATE()) THEN 1 ELSE 0 END)"
+        else:
+            recent = "CAST(0 AS int)"
+        cur.execute(f"SELECT TOP 8000 {sg}, COUNT(*), {recent} FROM {rx['rx_table']} WITH (NOLOCK) WHERE [{rx['rx_sig']}] IS NOT NULL "
+                    f"AND LEN({sg}) > 2 GROUP BY {sg} HAVING COUNT(*) >= 5 ORDER BY COUNT(*) + {RECENT_WEIGHT - 1} * {recent} DESC")
+        rows = [(str(a), int(b), int(c or 0)) for a, b, c in cur.fetchall()]
         if rows:
-            out: List[str] = []
-            for text, n in rows:
-                out.extend([text] * min(n, 2_000_000))
-            return out
+            return [(text, n_all + (RECENT_WEIGHT - 1) * n_recent) for text, n_all, n_recent in rows]
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("pharmflow").warning("Whole-history sig count failed (%s); reading the newest 30000 instead", exc)
     order = rx.get("rx_id") or rx["rx_created"]
     cur.execute(f"SELECT TOP 30000 [{rx['rx_sig']}] FROM {rx['rx_table']} WITH (NOLOCK) WHERE [{rx['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
-    return [x[0] for x in cur.fetchall()]
+    return [(x[0], 1) for x in cur.fetchall()]
 
 
-def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
-    """Count, per concept, which spelling the pharmacy's finished sigs use. Pure function (no database)."""
+def learn_sig_style(sigs: List[Any]) -> Dict[str, Any]:
+    """Count, per concept, which spelling the pharmacy's finished sigs use. Items are sig strings or (sig, weight) pairs.
+    Pure function (no database)."""
+    items = [(str(x[0] or "").strip(), int(x[1])) if isinstance(x, tuple) else (str(x or "").strip(), 1) for x in sigs]
+    items = [(t, w) for t, w in items if len(t) >= 3 and w > 0]
     counts: Dict[str, Dict[str, int]] = {k: {v: 0 for v in vs} for k, vs in SIG_STYLE_VARIANTS.items()}
-    take = upper = total = 0
-    for raw in sigs:
-        text = str(raw or "").strip()
-        if len(text) < 3:
-            continue
-        total += 1
-        take += 1 if re.match(r"(?i)take\b", text) else 0
-        upper += 1 if text == text.upper() else 0
+    take = upper = total = code_n = 0
+    code_rows = code_po_n = 0
+    tf = {"dot_sp": r"(?i)\bAT \d{1,2}(?::\d\d)? ?[AP]\.M\.", "plain": r"(?i)\bAT \d{1,2}(?::\d\d)?[AP]M\b", "sp": r"(?i)\bAT \d{1,2}(?::\d\d)? [AP]M\b"}
+    tcount = {k: 0 for k in tf}
+    pat_counts: Dict[str, int] = {}
+    wc: Dict[str, int] = {}
+    for text, w in items:
+        total += w
+        take += w if re.match(r"(?i)take\b", text) else 0
+        upper += w if text == text.upper() else 0
         t = " " + re.sub(r"[^A-Z0-9/ ]+", " ", text.upper()) + " "
         for v, code in _SIG_VARIANTS_LONGEST_FIRST:                 # longest first across all codes: "TWICE DAILY" before "DAILY"
             pat = " " + v + " "
             n = t.count(pat)
             if n:
-                counts[code][v] += n
+                counts[code][v] += n * w
                 t = t.replace(pat, "  ")
-    code_n = sum(1 for x in sigs if re.search(r"(?i)\bT\s?\d+(?:\.\d+)?\s?[TC]\b", str(x or "")))
-    code_rows = [str(x) for x in sigs if re.search(r"(?i)^\s*T\s?\d+(?:\.\d+)?\s?[TC]\b", str(x or ""))]
-    code_po = (sum(1 for x in code_rows if re.search(r"(?i)\bPO\b", x)) / len(code_rows)) > 0.5 if code_rows else False
-    tf = {"dot_sp": r"(?i)\bAT \d{1,2}(?::\d\d)? ?[AP]\.M\.", "plain": r"(?i)\bAT \d{1,2}(?::\d\d)?[AP]M\b", "sp": r"(?i)\bAT \d{1,2}(?::\d\d)? [AP]M\b"}
-    tcount = {k: sum(1 for x in sigs if re.search(rx_, str(x or ""))) for k, rx_ in tf.items()}
-    pat_counts: Dict[str, int] = {}
-    for x in sigs:
-        k = re.sub(r"\d+(?:\.\d+)?", "#", re.sub(r"\s+", " ", str(x or "").upper().strip()))[:80]
-        if k:
-            pat_counts[k] = pat_counts.get(k, 0) + 1
+        if re.search(r"(?i)\bT\s?\d+(?:\.\d+)?\s?[TC]\b", text):
+            code_n += w
+        if re.search(r"(?i)^\s*T\s?\d+(?:\.\d+)?\s?[TC]\b", text):
+            code_rows += w
+            code_po_n += w if re.search(r"(?i)\bPO\b", text) else 0
+        for k, rx_ in tf.items():
+            if re.search(rx_, text):
+                tcount[k] += w
+        norm = re.sub(r"\s+", " ", text.upper())
+        pk = re.sub(r"\d+(?:\.\d+)?", "#", norm)[:80]
+        pat_counts[pk] = pat_counts.get(pk, 0) + w
+        if len(norm) <= 120:
+            wc[norm] = wc.get(norm, 0) + w
     forms = {}
     for code, c in counts.items():
         best = max(c.items(), key=lambda kv: kv[1])
         if best[1] >= 15:                                             # enough evidence to trust the pharmacy's habit
             forms[code] = best[0]
-    from collections import Counter
-    wc = Counter(re.sub(r"\s+", " ", str(x or "").strip().upper()) for x in sigs if 3 <= len(str(x or "").strip()) <= 120)
-    common = [{"s": k, "n": n} for k, n in wc.most_common(600) if n >= 5]       # the exact sigs this pharmacy uses most (>=5 uses, so never one patient's note)
+    # the exact sigs used most (weighted towards the last year). Rare sigs never get here: the SQL keeps only sigs used >= 5 times.
+    common = [{"s": k, "n": n} for k, n in sorted(wc.items(), key=lambda kv: -kv[1])[:600] if n >= 5]
     best_time = max(tcount.items(), key=lambda kv: kv[1]) if any(tcount.values()) else ("plain", 0)
     return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total,
-            "code": (code_n / total) > 0.3 if total else False,
-            "code_po": code_po,                                           # "T3T PO QD" rather than "T3T QD"            # Kroll shorthand: T3T = take 3 tablets
+            "code": (code_n / total) > 0.3 if total else False,           # Kroll shorthand: T3T = take 3 tablets
+            "code_po": (code_po_n / code_rows) > 0.5 if code_rows else False,   # "T3T PO QD" rather than "T3T QD"
             "time": best_time[0],
             "common": common,
             "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
@@ -3728,7 +3740,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sigs = read_sig_history(cur, r)
         st = learn_sig_style(sigs)
         print(f"most used exact sigs learned: {len(st['common'])}")
-        print(f"sigs read: {len(sigs)}  (needs >= 200 to be sent)")
+        print(f"distinct sigs read: {len(sigs)}  weighted total: {st['samples']}  (needs >= 200 to be sent; last {RECENT_MONTHS} months count {RECENT_WEIGHT}x)")
         print(f"Kroll codes (T3T): {st['code']}  time format: {st['time']}  take-first: {st['take']}  upper: {st['upper']}")
         print("learned spellings:", st["forms"])
         print("most common sig patterns (digits shown as #):")
