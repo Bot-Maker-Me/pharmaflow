@@ -238,7 +238,8 @@ async function handleSigStyle(body, res, cfg) {
   }
   const top = (Array.isArray(st.top) ? st.top : []).slice(0, 60).map((x) => ({ p: String(x?.p ?? "").slice(0, 80), n: Number(x?.n) || 0 }));
   const common = (Array.isArray(st.common) ? st.common : []).slice(0, 600).map((x) => ({ s: String(x?.s ?? "").slice(0, 120), n: Number(x?.n) || 0 })).filter((x) => x.s && x.n >= 5);
-  const style = { forms, common, take: st.take === true, upper: st.upper !== false, samples: Number(st.samples) || 0, code: st.code === true, code_po: st.code_po === true,
+  const recent = (Array.isArray(st.recent) ? st.recent : []).slice(0, 40).map((x) => ({ p: String(x?.p ?? "").slice(0, 80), n: Number(x?.n) || 0 }));
+  const style = { forms, common, recent, take: st.take === true, upper: st.upper !== false, samples: Number(st.samples) || 0, code: st.code === true, code_po: st.code_po === true,
     time: ["dot_sp", "plain", "sp"].includes(st.time) ? st.time : "plain", dur: ["fd", "f_days", "x"].includes(st.dur) ? st.dur : "x", top };
   const storeId = String(body.store_id || "default").slice(0, 64);
   const r = await fetch(`${cfg.url}/rest/v1/sig_style?on_conflict=store_id`, {
