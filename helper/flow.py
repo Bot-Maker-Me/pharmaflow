@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.7"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.8"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1479,11 +1479,77 @@ class KrollDB:
         else:
             # Nothing with this brand at this strength (e.g. "Eltroxin 125 mcg": Kroll only has 50/100/150/200). Offer the
             # same drug under any brand at the strength on the fax, as choices only (level 3: never auto-picked).
-            if _via_generic or not generics:
+            if _via_generic:
                 return []
-            gword = max(generics, key=lambda g: generics[g])
-            alt = self.search_drugs(gword, f"{strength} {drug_name}", _via_generic=True)
-            return [dict(x, level=3, via_generic=gword) for x in alt]
+            if generics:
+                gword = max(generics, key=lambda g: generics[g])
+                alt = self.search_drugs(gword, f"{strength} {drug_name}", _via_generic=True)
+                if alt:
+                    return [dict(x, level=3, via_generic=gword) for x in alt]
+            return self._search_via_dpd(drug_name, strength)
+        return self._rank_by_use(found)
+
+    def _search_via_dpd(self, drug_name: str, strength: str) -> List[Dict[str, Any]]:
+        """Kroll has nothing under this name. Ask Health Canada's drug database (through the cloud) which products this name and
+        strength are; keep those whose DIN Kroll has (exact, level 1), else the same ingredient at that strength under any
+        brand in Kroll (choices only, level 3). Never raises."""
+        lookup = getattr(self, "dpd_lookup", None)
+        if not lookup:
+            return []
+        cache = self.__dict__.setdefault("_dpd_cache", {})
+        key = (str(drug_name).lower().strip(), str(strength).lower().strip())
+        if key not in cache:
+            try:
+                cache[key] = list(lookup(drug_name, strength) or [])
+            except Exception as exc:  # noqa: BLE001
+                self.log.debug("DPD lookup failed: %s", exc)
+                cache[key] = []
+            if len(cache) > 500:
+                cache.clear()
+        dpd = cache[key]
+        if not dpd:
+            return []
+        ds = self._resolve_drug_schema()
+        if not ds:
+            return []
+        dins = sorted({self._din8(c.get("din")) for c in dpd if self._din8(c.get("din"))})
+        found: List[Dict[str, Any]] = []
+        try:
+            cur = self.ensure().cursor()
+            try:
+                if dins:
+                    variants = list(dict.fromkeys([d for x in dins for d in (x, x.lstrip("0"))]))
+                    act = self.active_clause(ds["drug_table"])
+                    cols = self.columns(ds["drug_table"])
+                    name2 = f"[{ds['drug_name2']}]" if ds.get("drug_name2") else "NULL"
+                    strg = f"[{ds['drug_strength']}]" if ds.get("drug_strength") else "NULL"
+                    form = f"[{cols['FORM']}]" if "FORM" in cols else "NULL"
+                    cur.execute(f"SELECT TOP 20 [{ds['drug_id']}], [{ds['drug_din']}], [{ds['drug_name']}], {name2}, {strg}, {form} "
+                                f"FROM {ds['drug_table']} WITH (NOLOCK) WHERE [{ds['drug_din']}] IN ({','.join('?' for _ in variants)})" + act,
+                                variants)
+                    for drg_id, din, brand, gen, strg_v, form_v in cur.fetchall():
+                        d = self._din8(din)
+                        if d:
+                            label = " ".join(x for x in (str(brand or gen or "").strip(), str(strg_v or "").strip(), str(form_v or "").strip()) if x)
+                            found.append({"drug_id": drg_id, "din": d, "name": label, "uses": 0, "manufacturer": "", "level": 1, "via_dpd": True})
+            finally:
+                cur.close()
+        except Exception as exc:  # noqa: BLE001
+            self.log.debug("Kroll lookup of DPD DINs failed: %s", exc)
+        if found:
+            return self._rank_by_use(found)
+        ingredients = []
+        for c in dpd:
+            w = next((x for x in re.split(r"[^a-z]+", str(c.get("ingredient") or "").lower()) if len(x) > 4), "")
+            if w and w not in ingredients:
+                ingredients.append(w)
+        for w in ingredients[:2]:
+            alt = self.search_drugs(w, f"{strength} {drug_name}", _via_generic=True)
+            if alt:
+                return [dict(x, level=3, via_generic=w) for x in alt]
+        return []
+
+    def _rank_by_use(self, found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         # Rank by how often this pharmacy dispenses each product (last 12 months when a date column is known).
         r = self.cfg.rx_schema
         if r.get("rx_table") and r.get("rx_drug_id"):
@@ -1896,6 +1962,17 @@ class CloudClient:
             return 200 <= resp.status_code < 300
         except requests.RequestException:
             return False
+
+    def din_lookup(self, name: str, strength: str = "") -> List[Dict[str, Any]]:
+        """Health Canada DPD products (DIN, brand, strength, ingredient) for a drug name, through the cloud. Never raises."""
+        try:
+            resp = self.session.get(self._sibling("din-lookup"), params={"name": str(name)[:120], "strength": str(strength)[:40]},
+                                    timeout=12)
+            if resp.status_code != 200:
+                return []
+            return list(resp.json().get("candidates") or [])
+        except (requests.RequestException, ValueError):
+            return []
 
     def push_kroll_enrich(self, mail_id: int, enrich: Dict[str, Any]) -> bool:
         try:
@@ -2388,6 +2465,8 @@ class PharmFlowAgent:
         self.store = LocalStore(SQLITE_PATH, self.log)
         self.db = KrollDB(cfg, self.log)
         self.cloud = CloudClient(cfg, self.log)
+        if cfg.cloud_enabled:
+            self.db.dpd_lookup = self.cloud.din_lookup
         self.learner: Optional[Learner] = Learner(cfg, LEARN_PATH, self.log) if cfg.learn_enabled else None
         self._last_learn = -cfg.learn_sql_every
         self._last_heartbeat = 0.0

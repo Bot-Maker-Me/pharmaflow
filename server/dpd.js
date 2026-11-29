@@ -114,9 +114,11 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
   ]);
 
   const codes = new Map(); // drug_code -> strength text
+  const ingNames = new Map(); // drug_code -> active ingredient name
   for (const ai of ingredientRows) {
     if (!sameStrength(want, ai.strength, ai.strength_unit)) continue;
     if (!codes.has(ai.drug_code)) codes.set(ai.drug_code, `${ai.strength} ${ai.strength_unit}`.trim());
+    if (ai.ingredient_name && !ingNames.has(ai.drug_code)) ingNames.set(ai.drug_code, String(ai.ingredient_name).toLowerCase());
   }
   const fromIngredient = [...codes.keys()].slice(0, MAX_CODES);
 
@@ -129,6 +131,7 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
         company: p.company_name || "",
         strength: codes.get(p.drug_code) || "",
         marketed: true,
+        ingredient: ingNames.get(p.drug_code) || "",
       });
     }
   }
@@ -147,6 +150,7 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
       company: p.company_name || "",
       strength: codes.get(code) || "",
       marketed: true,
+      ingredient: ingNames.get(code) || "",
     });
   });
 
@@ -155,6 +159,7 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
   await inBatches(need, async ([code, v]) => {
     const ai = await dpd(fetchImpl, "activeingredient", { id: String(code) });
     if (ai.length === 1) v.strength = `${ai[0].strength} ${ai[0].strength_unit}`.trim();
+    if (!v.ingredient && ai.length === 1 && ai[0].ingredient_name) v.ingredient = String(ai[0].ingredient_name).toLowerCase();
     v.ok = ai.length ? ai.length > 1 || sameStrength(want, ai[0].strength, ai[0].strength_unit) : true;
   });
 
@@ -172,7 +177,7 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
 
   const seen = new Set();
   const candidates = list
-    .map(([, v]) => ({ din: v.din, brand: v.brand, company: v.company, strength: v.strength, form: v.form || "" }))
+    .map(([, v]) => ({ din: v.din, brand: v.brand, company: v.company, strength: v.strength, form: v.form || "", ingredient: v.ingredient || "" }))
     .filter((c) => (seen.has(c.din) ? false : seen.add(c.din)))
     .sort((a, b) => a.brand.localeCompare(b.brand))
     .slice(0, 12);
