@@ -92,3 +92,17 @@ test("pharmacy's most used exact sigs are reused when the meaning is the same", 
   // this drug's own sig still wins over the pharmacy-wide one
   assert.equal(normalizeSig("1 tab po bid", { style: st, known: ["T1T BID"] }).sig, "T1T BID");
 });
+
+test("Kroll DY / UD / F7D wording is understood and written the pharmacy's way", async () => {
+  const { normalizeSig } = await import("./sig.ts");
+  const st = { forms: { OD: "QD", QID: "QID", PO: "PO" }, take: false, upper: true, samples: 9000, code: true, code_po: true, time: "plain", dur: "fd",
+    common: [{ s: "T1T PO QD", n: 500 }, { s: "T 1 TAB PO DY", n: 300 }, { s: "T UD", n: 70 }] };
+  assert.equal(normalizeSig("T 1 TAB PO DY", { style: null, known: [] }).confident, true);
+  assert.equal(normalizeSig("T 1 TAB PO DY", { style: null, known: [] }).key, normalizeSig("T1T PO QD", { style: null, known: [] }).key);
+  assert.equal(normalizeSig("Take 1 tablet by mouth once daily", { style: st, known: [] }).sig, "T1T PO QD");   // today's wording beats the old DY
+  assert.equal(normalizeSig("Take 1 tablet by mouth four times daily for 7 days", { style: st, known: [] }).sig, "T1T PO QID F7D");
+  assert.equal(normalizeSig("T1T PO QID F 7 DAYS", { style: null, known: [] }).key, normalizeSig("T1T PO QID F7D", { style: null, known: [] }).key);
+  assert.equal(normalizeSig("Take as directed", { style: st, known: [] }).confident, true);
+  assert.equal(normalizeSig("T UD", { style: st, known: [] }).sig, "T UD");
+  assert.equal(normalizeSig("1 tab bid x 10 days", { style: { ...st, dur: "x", code: false }, known: [] }).sig.endsWith("X 10D"), true);
+});

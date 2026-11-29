@@ -36,6 +36,8 @@ export interface SigStyle {
   code_po?: boolean;
   /** The exact sigs the pharmacy has used most across its whole history (most used first). */
   common?: Array<{ s: string; n: number }>;
+  /** How a short duration is written: "fd" = F7D, "f_days" = F 7 DAYS, "x" = X 7D. */
+  dur?: "fd" | "f_days" | "x";
   /** How clock times are written: "dot_sp" = "AT 8 P.M.", "sp" = "AT 8 PM", "plain" = "AT 8PM". */
   time?: "dot_sp" | "sp" | "plain";
 }
@@ -107,6 +109,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   t = t.toLowerCase()
     .replace(/\b((?:[a-z]\.){2,4})/g, (m) => m.replace(/\./g, ""))        // p.o. b.i.d. p.m.
     .replace(/[,;]+/g, " ")
+    .replace(/^\s*t\s+(?=\d)/, " ")                                           // "T 1 TAB" (old Kroll shorthand)
     .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/g, (m) => WORD_NUM[m])
     .replace(/\b(\d+)\s*(?:and|&)\s*(?:a\s+)?half\b/g, "$1.5").replace(/\bhalf\b/g, "1/2");
 
@@ -118,10 +121,11 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
 
   // 3. duration: days / weeks stay (X 10D), months / years are the length of the prescription, not the sig
   let dur = "";
-  const dm = take(/\b(?:for|x)\s*(\d+)\s*(day|days|d|week|weeks|wk|wks|w|month|months|mo|year|years|yr|yrs)\b/);
+  let durN = "", durU = "";
+  const dm = take(/\b(?:for|x|f)\s*(\d+)\s*(day|days|d|week|weeks|wk|wks|w|month|months|mo|year|years|yr|yrs)\b/);
   if (dm) {
     const u = dm[2][0];
-    if (u === "d" || u === "w") dur = `X ${dm[1]}${u.toUpperCase()}`;
+    if (u === "d" || u === "w") { durN = dm[1]; durU = u.toUpperCase(); dur = `${durN}${durU}`; }
     else out.dropped.push(`for ${dm[1]} ${dm[2]}`);
   }
 
@@ -139,7 +143,10 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   } else if (take(/\b(?:four times (?:a day|daily)|qid|q\.?i\.?d)\b/)) freq = "QID";
   else if (take(/\b(?:three times (?:a day|daily)|thrice daily|tid)\b/)) freq = "TID";
   else if (take(/\b(?:twice (?:a|per)?\s*day|twice daily|bid)\b/)) freq = "BID";
-  else if (take(/\b(?:once (?:a|per)?\s*day|once daily|every day|everyday|daily|qd|od)\b/)) freq = "OD";
+  else if (take(/\b(?:once (?:a|per)?\s*day|once daily|once dy|every day|everyday|daily|dly|dy|qd|od)\b/)) freq = "OD";
+  else if (take(/\b(?:[tu]\s+)?ud\b/)) freq = "UD";                       // UD = as directed
+
+  if (!freq && take(/\bas directed\b/)) freq = "UD";
 
   // 5. time of day
   let when = "";
@@ -235,13 +242,14 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   const freqText = /^(OD|BID|TID|QID)$/.test(freq) ? spell(freq, freq) : freq;
   const whenText = /^(QHS|QAM|QPM)$/.test(when) ? spell(when, when) : when;
   const oral = (unit === "TAB" || unit === "CAP") && route === "PO";
+  const durText = !dur ? "" : st?.dur === "fd" ? `F${durN}${durU}` : st?.dur === "f_days" ? `F ${durN} ${durU === "D" ? (durN === "1" ? "DAY" : "DAYS") : (durN === "1" ? "WEEK" : "WEEKS")}` : `X ${durN}${durU}`;
   let whenOut = whenText;
   const tm = whenText.match(/^AT (\d{1,2}(?::\d{2})?)(AM|PM)$/);
   if (tm && st?.time === "dot_sp") whenOut = `AT ${tm[1]} ${tm[2][0]}.M.`;
   else if (tm && st?.time === "sp") whenOut = `AT ${tm[1]} ${tm[2]}`;
   if (st?.code && oral && !verb && /^\d+(\.\d+)?$/.test(dose)) {          // the pharmacy writes "T3T" for "take 3 tablets"
     const codeParts = [`T${dose}${unit === "TAB" ? "T" : "C"}`, st.code_po && !/^AT /.test(when) ? spell("PO", "PO") : "", site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
-      meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
+      meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
     out.sig = codeParts.join(" ").replace(/\s{2,}/g, " ").trim();
     out.source = "style";
     registerFinalSig(out.sig);
@@ -250,7 +258,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   const parts = [
     verb || (st?.take && oral ? "TAKE" : ""), dose, unit === "TAB" || unit === "CAP" ? unitText(unit) : unit,
     route === "PO" ? spell("PO", "PO") : route, site, freqText, whenOut, prn ? spell("PRN", "PRN") : "",
-    meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu,
+    meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu,
   ].filter(Boolean);
   out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();
   out.source = st && Object.keys(F).length ? "style" : "standard";

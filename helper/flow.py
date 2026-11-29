@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.3"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.4"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3248,7 +3248,7 @@ def resolve_patient(db: "KrollDB", script: Dict[str, Any]) -> Dict[str, Any]:
 # How the pharmacy writes sigs, learned from the prescriptions it already finished in Kroll. Every code below can be
 # written several ways ("OD", "DAILY", "ONCE DAILY"...); the way this pharmacy uses most is what Intake types.
 SIG_STYLE_VARIANTS: Dict[str, List[str]] = {
-    "OD": ["OD", "QD", "DAILY", "ONCE DAILY", "ONCE A DAY", "ONCE PER DAY", "EVERY DAY", "1 TIME DAILY"],
+    "OD": ["OD", "QD", "DY", "ONCE DY", "DAILY", "ONCE DAILY", "ONCE A DAY", "ONCE PER DAY", "EVERY DAY", "1 TIME DAILY"],
     "BID": ["BID", "TWICE DAILY", "TWICE A DAY", "TWICE PER DAY", "2 TIMES DAILY", "2 TIMES A DAY"],
     "TID": ["TID", "THREE TIMES DAILY", "THREE TIMES A DAY", "3 TIMES DAILY", "3 TIMES A DAY"],
     "QID": ["QID", "FOUR TIMES DAILY", "FOUR TIMES A DAY", "4 TIMES DAILY", "4 TIMES A DAY"],
@@ -3301,6 +3301,8 @@ def learn_sig_style(sigs: List[Any]) -> Dict[str, Any]:
     code_rows = code_po_n = 0
     tf = {"dot_sp": r"(?i)\bAT \d{1,2}(?::\d\d)? ?[AP]\.M\.", "plain": r"(?i)\bAT \d{1,2}(?::\d\d)?[AP]M\b", "sp": r"(?i)\bAT \d{1,2}(?::\d\d)? [AP]M\b"}
     tcount = {k: 0 for k in tf}
+    df = {"fd": r"\bF ?\d+[DW]\b", "f_days": r"\bF \d+ (?:DAYS?|WEEKS?)\b", "x": r"\bX ?\d+ ?[DW]\b"}   # F7D / F 7 DAYS / X 7D
+    dcount = {k: 0 for k in df}
     pat_counts: Dict[str, int] = {}
     wc: Dict[str, int] = {}
     for text, w in items:
@@ -3322,6 +3324,10 @@ def learn_sig_style(sigs: List[Any]) -> Dict[str, Any]:
         for k, rx_ in tf.items():
             if re.search(rx_, text):
                 tcount[k] += w
+        up = text.upper()
+        for k, rx_ in df.items():
+            if re.search(rx_, up):
+                dcount[k] += w
         norm = re.sub(r"\s+", " ", text.upper())
         pk = re.sub(r"\d+(?:\.\d+)?", "#", norm)[:80]
         pat_counts[pk] = pat_counts.get(pk, 0) + w
@@ -3339,6 +3345,7 @@ def learn_sig_style(sigs: List[Any]) -> Dict[str, Any]:
             "code": (code_n / total) > 0.3 if total else False,           # Kroll shorthand: T3T = take 3 tablets
             "code_po": (code_po_n / code_rows) > 0.5 if code_rows else False,   # "T3T PO QD" rather than "T3T QD"
             "time": best_time[0],
+            "dur": max(dcount.items(), key=lambda kv: kv[1])[0] if any(dcount.values()) else "x",   # how "for 7 days" is written
             "common": common,
             "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
 
