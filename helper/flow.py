@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.12"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.13"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3814,6 +3814,18 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
         pick, reason = next(c["din"] for c in cands if c["drug_id"] == recent), "the product this patient got most recently"
     elif len(exact) > 1 and strength_known and exact[0]["uses"] >= 1 and exact[0]["uses"] > exact[1]["uses"]:
         pick, reason = exact[0]["din"], f"same name, strength and form; the one this pharmacy dispenses most ({exact[0]['uses']} in 12 months)"
+    elif not exact and any(raw.get("via_generic") for raw in cands[:8]):
+        # The brand on the fax has no product at this strength (Eltroxin 125 mcg): same drug and strength under another name.
+        # This patient's own product first, else the one this pharmacy dispenses far more than the rest. Staff can change it.
+        via = [c for c, raw in zip(out_c, cands[:8]) if raw.get("via_generic")]
+        via_hist = [c for c in via if c["in_history"]]
+        if via_hist:
+            recent = next((rid for rid in hist if any(raw["drug_id"] == rid and raw.get("via_generic") for raw in cands[:8])), None)
+            pick = next((c["din"] for c in cands if c["drug_id"] == recent), via_hist[0]["din"])
+            reason = f"{med.get('drug_name')} {clean_strength(med.get('strength', ''))} is not in Kroll; the same drug and strength this patient got before"
+        elif via and via[0]["uses"] >= 5 and (len(via) == 1 or via[0]["uses"] >= 3 * max(via[1]["uses"], 1)):
+            pick = via[0]["din"]
+            reason = f"{med.get('drug_name')} {clean_strength(med.get('strength', ''))} is not in Kroll; the same drug and strength this pharmacy dispenses most ({via[0]['uses']} in 12 months)"
     elif len(out_c) == 1 and cands[0].get("level", 3) <= 2:
         pick, reason = out_c[0]["din"], "only matching product in Kroll (form not confirmed)"
     splits: List[Dict[str, Any]] = []
