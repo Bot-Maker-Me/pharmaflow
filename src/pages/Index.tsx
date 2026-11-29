@@ -262,6 +262,7 @@ export default function Intake() {
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),
           ...(dr?.status === "by_name" && dr.licence && s?.prescriber?.license_number && dr.licence.replace(/\W/g, "") !== s.prescriber.license_number.replace(/\W/g, "") ? [`Kroll has licence ${dr.licence} for Dr ${dr.first} ${dr.last}; the fax says ${s.prescriber.license_number} - check which is right`] : []),
           ...(dr?.status === "several" ? [`Several doctors in Kroll match "${s?.prescriber?.name}" and the licence is missing - pick the doctor in Kroll`] : []),
+          ...(en?.drug?.candidates?.length && en.drug.candidates.every((c) => (c as { exact?: boolean }).exact === false) ? [`Kroll has no "${m?.drug_name}" at ${m?.strength || "this strength"} - these are the same drug at that strength under other names. Staff pick the DIN`] : []),
           ...(en?.drug && !faxDin && !fillDin && en.drug.candidates.length > 1 ? [`${en.drug.candidates.length} Kroll products match this drug - staff pick the DIN`] : []),
           ...(lr ? [`Kroll's last Rx of this drug${lr.filled ? ` (${lr.filled})` : ""}: sig "${lr.sig ?? "?"}", qty ${lr.qty ?? "?"}, refills ${lr.refills ?? "?"}${m?.quantity && lr.qty != null && Number(lr.qty) !== Number(m.quantity) ? " - quantity differs from the fax" : ""}`] : []),
           ...((s?.medications ?? []).slice(1).flatMap((mx, i) => {

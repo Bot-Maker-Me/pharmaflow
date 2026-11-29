@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.6"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.7"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1387,9 +1387,17 @@ class KrollDB:
 
     @staticmethod
     def _nums(text: str) -> set:
-        return set(re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d])", str(text or "")))
+        t = str(text or "")
+        out = set(re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d])", t))
+        for n, u in re.findall(r"(\d+(?:\.\d+)?)\s*(mcg|\u00b5g|ug|mg)\b", t.lower()):   # 125 mcg = 0.125 mg
+            v = float(n)
+            if u == "mg" and v < 1:
+                out.add(f"{v * 1000:g}")
+            elif u != "mg" and v >= 1:
+                out.add(f"{v / 1000:g}")
+        return out
 
-    def search_drugs(self, drug_name: str, strength: str = "") -> List[Dict[str, Any]]:
+    def search_drugs(self, drug_name: str, strength: str = "", _via_generic: bool = False) -> List[Dict[str, Any]]:
         """The Kroll products that ARE the drug on the fax: same ingredient(s), same strength, same form (tablet / capsule /
         extended release ...), no combination products when the fax names one drug. Active products only. Each result has
         `level` 1 (everything fits), 2 (form not checked) or 3 (loose); the best non-empty level is returned, most-dispensed first."""
@@ -1434,6 +1442,7 @@ class KrollDB:
             self.log.debug("search_drugs failed: %s", exc)
             return []
         levels: Dict[int, List[Dict[str, Any]]] = {1: [], 2: [], 3: []}
+        generics: Dict[str, int] = {}
         for drg_id, din, brand, gen, strg, form, mfr in rows:
             d = self._din8(din)
             if not d:
@@ -1442,6 +1451,9 @@ class KrollDB:
             both = f"{brand_s} {gen_s}"
             if not words[0] in both:
                 continue
+            gw = next((w for w in re.split(r"[^a-z]+", gen_s) if len(w) > 4), "")
+            if gw:
+                generics[gw] = generics.get(gw, 0) + 1
             all_words = all(w in both for w in words)
             cand_nums = self._nums(strg) or self._nums(both)
             if fax_nums and not (fax_nums <= cand_nums and len(cand_nums) <= len(fax_nums) + 1):
@@ -1465,7 +1477,13 @@ class KrollDB:
                 found = [dict(x, level=lv) for x in levels[lv]]
                 break
         else:
-            return []
+            # Nothing with this brand at this strength (e.g. "Eltroxin 125 mcg": Kroll only has 50/100/150/200). Offer the
+            # same drug under any brand at the strength on the fax, as choices only (level 3: never auto-picked).
+            if _via_generic or not generics:
+                return []
+            gword = max(generics, key=lambda g: generics[g])
+            alt = self.search_drugs(gword, f"{strength} {drug_name}", _via_generic=True)
+            return [dict(x, level=3, via_generic=gword) for x in alt]
         # Rank by how often this pharmacy dispenses each product (last 12 months when a date column is known).
         r = self.cfg.rx_schema
         if r.get("rx_table") and r.get("rx_drug_id"):
