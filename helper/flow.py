@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.1"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.2"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -2703,10 +2703,7 @@ class PharmFlowAgent:
             return
         cur = self.db.ensure().cursor()
         try:
-            order = r.get("rx_id") or r["rx_created"]
-            cur.execute(f"SELECT TOP 30000 [{r['rx_sig']}] FROM {r['rx_table']} WITH (NOLOCK) "
-                        f"WHERE [{r['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
-            sigs = [x[0] for x in cur.fetchall()]
+            sigs = read_sig_history(cur, r)
         finally:
             cur.close()
         style = learn_sig_style(sigs)
@@ -3269,6 +3266,26 @@ SIG_STYLE_VARIANTS: Dict[str, List[str]] = {
 _SIG_VARIANTS_LONGEST_FIRST = sorted(((v, c) for c, vs in SIG_STYLE_VARIANTS.items() for v in vs), key=lambda x: -len(x[0]))
 
 
+def read_sig_history(cur, rx: Dict[str, str]) -> List[str]:
+    """Every distinct sig the pharmacy ever finished with how often it was used, counted inside SQL Server (fast, whole history).
+    Returned as a list with each sig repeated by its count, so learn_sig_style sees the real proportions."""
+    sg = f"CAST([{rx['rx_sig']}] AS varchar(300))"
+    try:
+        cur.execute(f"SELECT TOP 8000 {sg}, COUNT(*) FROM {rx['rx_table']} WITH (NOLOCK) WHERE [{rx['rx_sig']}] IS NOT NULL "
+                    f"AND LEN({sg}) > 2 GROUP BY {sg} ORDER BY COUNT(*) DESC")
+        rows = [(str(a), int(b)) for a, b in cur.fetchall()]
+        if rows:
+            out: List[str] = []
+            for text, n in rows:
+                out.extend([text] * min(n, 2_000_000))
+            return out
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("pharmflow").warning("Whole-history sig count failed (%s); reading the newest 30000 instead", exc)
+    order = rx.get("rx_id") or rx["rx_created"]
+    cur.execute(f"SELECT TOP 30000 [{rx['rx_sig']}] FROM {rx['rx_table']} WITH (NOLOCK) WHERE [{rx['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
+    return [x[0] for x in cur.fetchall()]
+
+
 def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
     """Count, per concept, which spelling the pharmacy's finished sigs use. Pure function (no database)."""
     counts: Dict[str, Dict[str, int]] = {k: {v: 0 for v in vs} for k, vs in SIG_STYLE_VARIANTS.items()}
@@ -3302,11 +3319,15 @@ def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
         best = max(c.items(), key=lambda kv: kv[1])
         if best[1] >= 15:                                             # enough evidence to trust the pharmacy's habit
             forms[code] = best[0]
+    from collections import Counter
+    wc = Counter(re.sub(r"\s+", " ", str(x or "").strip().upper()) for x in sigs if 3 <= len(str(x or "").strip()) <= 120)
+    common = [{"s": k, "n": n} for k, n in wc.most_common(600) if n >= 5]       # the exact sigs this pharmacy uses most (>=5 uses, so never one patient's note)
     best_time = max(tcount.items(), key=lambda kv: kv[1]) if any(tcount.values()) else ("plain", 0)
     return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total,
             "code": (code_n / total) > 0.3 if total else False,
             "code_po": code_po,                                           # "T3T PO QD" rather than "T3T QD"            # Kroll shorthand: T3T = take 3 tablets
             "time": best_time[0],
+            "common": common,
             "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
 
 
@@ -3447,12 +3468,16 @@ def _drug_sigs(db: "KrollDB", cur, drug_ids: List[Any]) -> List[Dict[str, Any]]:
         return []
     try:
         marks = ",".join("?" for _ in drug_ids)
-        when = f" AND [{r['rx_created']}] >= DATEADD(month, -24, GETDATE())" if r.get("rx_created") else ""
         sg = f"CAST([{r['rx_sig']}] AS varchar(300))"          # the column may be TEXT, which SQL Server cannot GROUP BY
-        cur.execute(f"SELECT TOP 4 {sg}, COUNT(*) AS n FROM {r['rx_table']} WITH (NOLOCK) "
-                    f"WHERE [{r['rx_drug_id']}] IN ({marks}) AND [{r['rx_sig']}] IS NOT NULL AND LEN(CAST([{r['rx_sig']}] AS varchar(300))) > 2{when} "
-                    f"GROUP BY {sg} ORDER BY COUNT(*) DESC", tuple(drug_ids))
-        return [{"sig": str(x[0]).strip()[:300], "n": int(x[1])} for x in cur.fetchall()]
+        windows = [f" AND [{r['rx_created']}] >= DATEADD(month, -24, GETDATE())", ""] if r.get("rx_created") else [""]
+        for when in windows:                                   # the last 24 months first, then the pharmacy's whole history
+            cur.execute(f"SELECT TOP 4 {sg}, COUNT(*) AS n FROM {r['rx_table']} WITH (NOLOCK) "
+                        f"WHERE [{r['rx_drug_id']}] IN ({marks}) AND [{r['rx_sig']}] IS NOT NULL AND LEN(CAST([{r['rx_sig']}] AS varchar(300))) > 2{when} "
+                        f"GROUP BY {sg} ORDER BY COUNT(*) DESC", tuple(drug_ids))
+            got = [{"sig": str(x[0]).strip()[:300], "n": int(x[1])} for x in cur.fetchall()]
+            if got:
+                return got
+        return []
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("pharmflow").debug("drug sigs skipped: %s", exc)
         return []
@@ -3673,7 +3698,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="count inbound faxes by processed/pending markers (no patient data) and exit")
     parser.add_argument("--selfcheck", action="store_true", help="load the code and config, print OK and exit (used to test a downloaded update)")
     parser.add_argument("--sig-test", action="store_true",
-                        help="read the newest 30k finished Rx sigs, print how many were read, the most common sig patterns (digits as #) and the learned style, then exit (no patient data)")
+                        help="read every finished Rx sig (counted in SQL), print how many were read, the most common sig patterns (digits as #) and the learned style, then exit (no patient data)")
     parser.add_argument("--drug-test", nargs="+", metavar="TEXT",
                         help="show how Kroll's drug table names a drug, e.g. --drug-test candesartan 4 mg (drug names only)")
     parser.add_argument("--test", action="store_true", help="connect, poll once, print counts, exit")
@@ -3700,9 +3725,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("rx schema:", {k: r.get(k) for k in ("rx_table", "rx_id", "rx_sig", "rx_drug_id", "rx_created")})
         cur = db.ensure().cursor()
         order = r.get("rx_id") or r["rx_created"]
-        cur.execute(f"SELECT TOP 30000 [{r['rx_sig']}] FROM {r['rx_table']} WITH (NOLOCK) WHERE [{r['rx_sig']}] IS NOT NULL ORDER BY [{order}] DESC")
-        sigs = [x[0] for x in cur.fetchall()]
+        sigs = read_sig_history(cur, r)
         st = learn_sig_style(sigs)
+        print(f"most used exact sigs learned: {len(st['common'])}")
         print(f"sigs read: {len(sigs)}  (needs >= 200 to be sent)")
         print(f"Kroll codes (T3T): {st['code']}  time format: {st['time']}  take-first: {st['take']}  upper: {st['upper']}")
         print("learned spellings:", st["forms"])

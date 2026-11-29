@@ -81,3 +81,14 @@ test("Kroll shorthand T3T and times are parsed and rendered", async () => {
   const d = normalizeSig("Take 3 tablets at 8 PM", { style: null, known: ["T3T AT 8 P.M."] });
   assert.equal(d.sig, "T3T AT 8 P.M.");
 });
+
+test("pharmacy's most used exact sigs are reused when the meaning is the same", async () => {
+  const { normalizeSig } = await import("./sig.ts");
+  const st = { forms: { OD: "QD" }, take: false, upper: true, samples: 9000, code: true, code_po: true, time: "plain",
+    common: [{ s: "T1T PO QD", n: 2222 }, { s: "T 1 TAB DY", n: 1283 }, { s: "*1", n: 900 }, { s: "T1T PO BID", n: 611 }] };
+  assert.equal(normalizeSig("Take 1 tablet by mouth once daily", { style: st, known: [] }).sig, "T1T PO QD");
+  assert.equal(normalizeSig("1 tab po bid", { style: st, known: [] }).sig, "T1T PO BID");
+  assert.equal(normalizeSig("1 tab po bid", { style: st, known: [] }).source, "history");
+  // this drug's own sig still wins over the pharmacy-wide one
+  assert.equal(normalizeSig("1 tab po bid", { style: st, known: ["T1T BID"] }).sig, "T1T BID");
+});

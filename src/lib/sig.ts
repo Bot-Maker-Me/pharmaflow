@@ -34,6 +34,8 @@ export interface SigStyle {
   code?: boolean;
   /** The pharmacy writes the route in code sigs: "T3T PO QD". */
   code_po?: boolean;
+  /** The exact sigs the pharmacy has used most across its whole history (most used first). */
+  common?: Array<{ s: string; n: number }>;
   /** How clock times are written: "dot_sp" = "AT 8 P.M.", "sp" = "AT 8 PM", "plain" = "AT 8PM". */
   time?: "dot_sp" | "sp" | "plain";
 }
@@ -73,6 +75,19 @@ const FILLER = new Set(["take", "takes", "use", "give", "administer", "swallow",
  * numbers and frequencies are carried over as written. Anything that can't be understood is kept at the end and marks
  * the result as not confident.
  */
+const keyCache = new Map<string, { key: string; confident: boolean }>();
+function keyOf(k: string, drug?: string): { key: string; confident: boolean } {
+  const ck = `${drug ?? ""}|${k}`;
+  let v = keyCache.get(ck);
+  if (!v) {
+    const kn = normalizeSig(k, { drug, style: null, known: [] });
+    v = { key: kn.key, confident: kn.confident };
+    if (keyCache.size > 5000) keyCache.clear();
+    keyCache.set(ck, v);
+  }
+  return v;
+}
+
 export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyle | null; known?: string[] } = {}): NormalizedSig {
   const hint = opts;
   const out: NormalizedSig = { sig: "", note: "", dropped: [], warnings: [], confident: true, key: "", source: "standard" };
@@ -196,10 +211,11 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   out.key = [dose, unit, route, site, freq, when, prn ? "PRN" : "", meal, dur, rest.join(" ").toUpperCase()].join("|");
 
   // 10. wording: the pharmacy's own earlier sig with the same meaning, else the pharmacy's usual spelling
-  const own = opts.known ?? [];
+  const st = opts.style === undefined ? style : opts.style;
+  const own = [...(opts.known ?? []), ...(st?.common ?? []).map((c) => c.s)];     // this drug's own sigs first, then the pharmacy's most used sigs overall
   for (const k of own) {
     if (!k) continue;
-    const kn = normalizeSig(k, { drug: opts.drug, style: null, known: [] });
+    const kn = keyOf(k, opts.drug);
     if (kn.confident && kn.key === out.key && rest.length === 0) {
       const text = k.replace(/[(\[]?\s*\bLU\s*[:=]?\s*(?:CODE\s*[:=]?\s*)?\d+\s*[)\]]?/i, "").replace(/\s+/g, " ").trim().toUpperCase();
       out.sig = [text, lu].filter(Boolean).join(" ");
@@ -208,7 +224,6 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
       return out;
     }
   }
-  const st = opts.style === undefined ? style : opts.style;
   const F = st?.forms ?? {};
   const plural = Number(dose.split("-").pop()) > 1 || /[-/]/.test(dose);
   const spell = (code: string, fallback: string): string => F[code] ?? fallback;
