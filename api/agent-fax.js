@@ -234,7 +234,7 @@ async function handleSigStyle(body, res, cfg) {
   const st = body.style && typeof body.style === "object" ? body.style : {};
   const forms = {};
   for (const [k, v] of Object.entries(st.forms && typeof st.forms === "object" ? st.forms : {})) {
-    if (/^[A-Z ]{2,12}$/.test(k)) forms[k] = String(v).toUpperCase().replace(/[^A-Z0-9 /]/g, "").slice(0, 24);
+    if (/^[A-Z ]{2,20}$/.test(k)) forms[k] = String(v).toUpperCase().replace(/[^A-Z0-9 /]/g, "").slice(0, 24);
   }
   const top = (Array.isArray(st.top) ? st.top : []).slice(0, 60).map((x) => ({ p: String(x?.p ?? "").slice(0, 80), n: Number(x?.n) || 0 }));
   const common = (Array.isArray(st.common) ? st.common : []).slice(0, 600).map((x) => ({ s: String(x?.s ?? "").slice(0, 120), n: Number(x?.n) || 0 })).filter((x) => x.s && x.n >= 5);

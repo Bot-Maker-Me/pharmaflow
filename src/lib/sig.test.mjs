@@ -106,3 +106,14 @@ test("Kroll DY / UD / F7D wording is understood and written the pharmacy's way",
   assert.equal(normalizeSig("T UD", { style: st, known: [] }).sig, "T UD");
   assert.equal(normalizeSig("1 tab bid x 10 days", { style: { ...st, dur: "x", code: false }, known: [] }).sig.endsWith("X 10D"), true);
 });
+
+test("half tablets, creams, eye drops and inhalers use the pharmacy's abbreviations", async () => {
+  const { normalizeSig } = await import("./sig.ts");
+  const st = { forms: { OD: "QD", BID: "BID", PO: "PO", APPLY: "APP", INHALE: "INH", INSTILL: "INS", "TO AFFECTED AREA": "AA", "BOTH EYES": "OU", PUFF: "PFS" },
+    take: false, upper: true, samples: 9000, code: true, code_po: true, time: "plain", dur: "fd", common: [] };
+  assert.equal(normalizeSig("Take 1/2 tablet by mouth once daily", { style: st, known: [] }).sig, "TSST PO QD");
+  assert.equal(normalizeSig("Apply to affected area twice daily", { style: st, known: [] }).sig, "APP AA BID");
+  assert.equal(normalizeSig("Instill 1 drop in both eyes twice daily", { style: st, known: [] }).sig, "INS 1 GTT OU BID");
+  assert.equal(normalizeSig("Inhale 2 puffs twice daily", { style: st, known: [] }).sig, "INH 2 PFS BID");
+  assert.equal(normalizeSig("T SS OF A TAB PO DY", { style: null, known: [] }).key, normalizeSig("TSST PO QD", { style: null, known: [] }).key);
+});

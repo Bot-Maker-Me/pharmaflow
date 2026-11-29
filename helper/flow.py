@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.4"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.5"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3260,6 +3260,12 @@ SIG_STYLE_VARIANTS: Dict[str, List[str]] = {
     "TAB": ["TABLETS", "TABLET", "TABS", "TAB"],
     "CAP": ["CAPSULES", "CAPSULE", "CAPS", "CAP"],
     "WITH FOOD": ["WITH FOOD", "WITH MEALS", "C MEALS"],
+    "APPLY": ["APPLY", "APP"],
+    "INHALE": ["INHALE", "INH"],
+    "INSTILL": ["INSTILL", "INS"],
+    "TO AFFECTED AREA": ["TO AFFECTED AREA", "AFFECTED AREA", "AA"],
+    "BOTH EYES": ["BOTH EYES", "EACH EYE", "OU"],
+    "PUFF": ["PUFFS", "PUFF", "PFS"],
 }
 
 

@@ -109,6 +109,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   t = t.toLowerCase()
     .replace(/\b((?:[a-z]\.){2,4})/g, (m) => m.replace(/\./g, ""))        // p.o. b.i.d. p.m.
     .replace(/[,;]+/g, " ")
+    .replace(/\bss\s+of\s+a\s+(tab|tablet|cap|capsule)s?\b/g, "1/2 $1")                      // "SS OF A TAB" = 1/2 tablet
     .replace(/^\s*t\s+(?=\d)/, " ")                                           // "T 1 TAB" (old Kroll shorthand)
     .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten)\b/g, (m) => WORD_NUM[m])
     .replace(/\b(\d+)\s*(?:and|&)\s*(?:a\s+)?half\b/g, "$1.5").replace(/\bhalf\b/g, "1/2");
@@ -176,27 +177,28 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   let site = "";
   if (take(/\b(?:into |in |to )?(?:each|both|ea) nostrils?\b/)) site = "EACH NOSTRIL";
   else if (take(/\b(?:into |in |to )?(?:each|both|ea|ou) eyes?\b|\bou\b/)) site = "BOTH EYES";
-  else if (take(/\b(?:into |in |to )?(?:the )?(?:affected|painful) (?:area|eye|ear)s?\b/)) site = "TO AFFECTED AREA";
+  else if (take(/\b(?:into |in |to )?(?:the )?(?:affected|painful) (?:area|eye|ear)s?\b|\baa\b/)) site = "TO AFFECTED AREA";
   else if (take(/\btopically\b/)) site = "TOPICALLY";
   let verb = "";
   if (take(/\binject\b/)) verb = "INJECT";
-  else if (take(/\bapply\b/)) verb = "APPLY";
-  else if (take(/\binhale\b/)) verb = "INHALE";
+  else if (take(/\b(?:apply|app)\b/)) verb = "APPLY";
+  else if (take(/\b(?:inhale|inh)\b/)) verb = "INHALE";
+  else if (take(/\b(?:instill|ins)\b/)) verb = "INSTILL";
 
   // 8. dose + unit
   let dose = "";
   let unit = "";
-  const unitRe = /\b(tablets?|tabs?|capsules?|caps?|puffs?|sprays?|drops?|gtt|patch(?:es)?|units?|ml|mls|mg|mcg|g|suppositor(?:y|ies)|supp|sachets?|applications?|lozenges?|inhalations?)\b/;
+  const unitRe = /\b(tablets?|tabs?|capsules?|caps?|puffs?|pfs|sprays?|drops?|gtt|patch(?:es)?|units?|ml|mls|mg|mcg|g|suppositor(?:y|ies)|supp|sachets?|applications?|lozenges?|inhalations?)\b/;
   const dRe = new RegExp(`(\\d+(?:\\.\\d+)?(?:\\s*-\\s*\\d+(?:\\.\\d+)?)?|\\d+\\s*/\\s*\\d+)\\s*${unitRe.source}`);
-  const kc = take(/\bt\s?(\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s?([tc])\b/);   // Kroll shorthand: T3T = 3 tablets, T1C = 1 capsule
+  const kc = take(/\bt\s?(\d+(?:\.\d+)?(?:\s*\/\s*\d+)?|ss)\s?([tc])\b/);   // Kroll shorthand: T3T = 3 tablets, T1C = 1 capsule
   const dd = kc ? null : take(dRe);
   if (kc) {
-    dose = kc[1].replace(/\s+/g, "");
+    dose = kc[1] === "ss" ? "1/2" : kc[1].replace(/\s+/g, "");
     unit = kc[2] === "t" ? "TAB" : "CAP";
   } else if (dd) {
     dose = dd[1].replace(/\s+/g, "");
     const u = dd[2];
-    unit = /^tab/.test(u) ? "TAB" : /^cap/.test(u) ? "CAP" : /^puff|^inhal/.test(u) ? "PUFF" : /^spray/.test(u) ? "SPRAY" : /^drop|^gtt/.test(u) ? "GTT"
+    unit = /^tab/.test(u) ? "TAB" : /^cap/.test(u) ? "CAP" : /^puff|^pfs|^inhal/.test(u) ? "PUFF" : /^spray/.test(u) ? "SPRAY" : /^drop|^gtt/.test(u) ? "GTT"
       : /^patch/.test(u) ? "PATCH" : /^unit/.test(u) ? "UNITS" : /^supp/.test(u) ? "SUPP" : /^sach/.test(u) ? "SACH" : /^appl/.test(u) ? "APPLICATION"
       : /^loz/.test(u) ? "LOZENGE" : u === "mls" ? "ML" : u.toUpperCase();
     if ((unit === "PUFF" || unit === "SPRAY" || unit === "GTT" || unit === "SUPP" || unit === "PATCH" || unit === "LOZENGE") && Number(dose) > 1 && !/[-/]/.test(dose)) unit = unit === "SUPP" ? "SUPP" : unit === "GTT" ? "GTT" : unit === "PUFF" ? "PUFFS" : unit === "SPRAY" ? "SPRAYS" : unit;
@@ -247,8 +249,8 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   const tm = whenText.match(/^AT (\d{1,2}(?::\d{2})?)(AM|PM)$/);
   if (tm && st?.time === "dot_sp") whenOut = `AT ${tm[1]} ${tm[2][0]}.M.`;
   else if (tm && st?.time === "sp") whenOut = `AT ${tm[1]} ${tm[2]}`;
-  if (st?.code && oral && !verb && /^\d+(\.\d+)?$/.test(dose)) {          // the pharmacy writes "T3T" for "take 3 tablets"
-    const codeParts = [`T${dose}${unit === "TAB" ? "T" : "C"}`, st.code_po && !/^AT /.test(when) ? spell("PO", "PO") : "", site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
+  if (st?.code && oral && !verb && /^(\d+(\.\d+)?|1\/2)$/.test(dose)) {          // the pharmacy writes "T3T" for "take 3 tablets"
+    const codeParts = [dose === "1/2" ? `TSS${unit === "TAB" ? "T" : "C"}` : `T${dose}${unit === "TAB" ? "T" : "C"}`, st.code_po && !/^AT /.test(when) ? spell("PO", "PO") : "", site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
       meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
     out.sig = codeParts.join(" ").replace(/\s{2,}/g, " ").trim();
     out.source = "style";
@@ -256,8 +258,8 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
     return out;
   }
   const parts = [
-    verb || (st?.take && oral ? "TAKE" : ""), dose, unit === "TAB" || unit === "CAP" ? unitText(unit) : unit,
-    route === "PO" ? spell("PO", "PO") : route, site, freqText, whenOut, prn ? spell("PRN", "PRN") : "",
+    verb ? spell(verb, verb) : (st?.take && oral ? "TAKE" : ""), dose, unit === "TAB" || unit === "CAP" ? unitText(unit) : /^PUFFS?$/.test(unit) ? spell("PUFF", unit) : unit,
+    route === "PO" ? spell("PO", "PO") : route, site ? spell(site, site) : "", freqText, whenOut, prn ? spell("PRN", "PRN") : "",
     meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, durText, ...rest.map((w) => w.toUpperCase()), lu,
   ].filter(Boolean);
   out.sig = parts.join(" ").replace(/\s{2,}/g, " ").trim();
