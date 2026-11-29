@@ -32,6 +32,8 @@ export interface SigStyle {
   samples: number;
   /** Kroll shorthand: "T3T" = take 3 tablets, "T1C" = take 1 capsule. */
   code?: boolean;
+  /** The pharmacy writes the route in code sigs: "T3T PO QD". */
+  code_po?: boolean;
   /** How clock times are written: "dot_sp" = "AT 8 P.M.", "sp" = "AT 8 PM", "plain" = "AT 8PM". */
   time?: "dot_sp" | "sp" | "plain";
 }
@@ -223,7 +225,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   if (tm && st?.time === "dot_sp") whenOut = `AT ${tm[1]} ${tm[2][0]}.M.`;
   else if (tm && st?.time === "sp") whenOut = `AT ${tm[1]} ${tm[2]}`;
   if (st?.code && oral && !verb && /^\d+(\.\d+)?$/.test(dose)) {          // the pharmacy writes "T3T" for "take 3 tablets"
-    const codeParts = [`T${dose}${unit === "TAB" ? "T" : "C"}`, site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
+    const codeParts = [`T${dose}${unit === "TAB" ? "T" : "C"}`, st.code_po && !/^AT /.test(when) ? spell("PO", "PO") : "", site, freq === "OD" && /^AT /.test(when) ? "" : freqText, whenOut, prn ? spell("PRN", "PRN") : "",
       meal === "WITH FOOD" ? spell("WITH FOOD", meal) : meal, dur, ...rest.map((w) => w.toUpperCase()), lu].filter(Boolean);
     out.sig = codeParts.join(" ").replace(/\s{2,}/g, " ").trim();
     out.source = "style";

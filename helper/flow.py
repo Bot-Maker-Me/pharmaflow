@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.0"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.1"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3288,6 +3288,8 @@ def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
                 counts[code][v] += n
                 t = t.replace(pat, "  ")
     code_n = sum(1 for x in sigs if re.search(r"(?i)\bT\s?\d+(?:\.\d+)?\s?[TC]\b", str(x or "")))
+    code_rows = [str(x) for x in sigs if re.search(r"(?i)^\s*T\s?\d+(?:\.\d+)?\s?[TC]\b", str(x or ""))]
+    code_po = (sum(1 for x in code_rows if re.search(r"(?i)\bPO\b", x)) / len(code_rows)) > 0.5 if code_rows else False
     tf = {"dot_sp": r"(?i)\bAT \d{1,2}(?::\d\d)? ?[AP]\.M\.", "plain": r"(?i)\bAT \d{1,2}(?::\d\d)?[AP]M\b", "sp": r"(?i)\bAT \d{1,2}(?::\d\d)? [AP]M\b"}
     tcount = {k: sum(1 for x in sigs if re.search(rx_, str(x or ""))) for k, rx_ in tf.items()}
     pat_counts: Dict[str, int] = {}
@@ -3302,7 +3304,8 @@ def learn_sig_style(sigs: List[str]) -> Dict[str, Any]:
             forms[code] = best[0]
     best_time = max(tcount.items(), key=lambda kv: kv[1]) if any(tcount.values()) else ("plain", 0)
     return {"forms": forms, "take": (take / total) > 0.5 if total else False, "upper": (upper / total) > 0.5 if total else True, "samples": total,
-            "code": (code_n / total) > 0.3 if total else False,            # Kroll shorthand: T3T = take 3 tablets
+            "code": (code_n / total) > 0.3 if total else False,
+            "code_po": code_po,                                           # "T3T PO QD" rather than "T3T QD"            # Kroll shorthand: T3T = take 3 tablets
             "time": best_time[0],
             "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
 

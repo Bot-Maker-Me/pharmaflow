@@ -74,6 +74,10 @@ test("Kroll shorthand T3T and times are parsed and rendered", async () => {
   assert.equal(b.key, a.key);
   const c = normalizeSig("1 capsule twice daily", { style: st, known: [] });
   assert.equal(c.sig, "T1C BID");
+  const po = { forms: { OD: "QD", QHS: "HS", PO: "PO" }, take: false, upper: true, samples: 500, code: true, code_po: true, time: "plain" };
+  assert.equal(normalizeSig("Take 1 tablet by mouth once daily", { style: po, known: [] }).sig, "T1T PO QD");
+  assert.equal(normalizeSig("Take 2 tablets by mouth at bedtime", { style: po, known: [] }).sig, "T2T PO HS");
+  assert.equal(normalizeSig("1 capsule twice daily", { style: po, known: [] }).sig, "T1C PO BID");
   const d = normalizeSig("Take 3 tablets at 8 PM", { style: null, known: ["T3T AT 8 P.M."] });
   assert.equal(d.sig, "T3T AT 8 P.M.");
 });
