@@ -146,3 +146,17 @@ test("mg dose that is a multiple of the strength becomes a tablet count with a w
 test("a real mg dose is left alone when the drug is not a tablet", () => {
   assert.match(normalizeSig("60 mg once daily", { drug: "X (Solution)", strength: "60 mg" }).sig, /60 MG/);
 });
+
+import { cleanStrength, daysIn, suggestQuantity } from "./sig.ts";
+test("dosing text is not a strength", () => {
+  assert.equal(cleanStrength("375 mg at bedtime plus 100 mg in the afternoon"), "");
+  assert.equal(cleanStrength("60 mg"), "60 mg");
+  assert.equal(cleanStrength("5/325 mg"), "5/325 mg");
+});
+test("days from text and quantity from a plain sig", () => {
+  assert.equal(daysIn("dispense for 100 days"), 100);
+  assert.equal(daysIn("for 1 year"), 365);
+  assert.deepEqual(suggestQuantity("1 tablet twice daily", 100, { drug: "metoprolol (Tablet)" }), { qty: 200, perDay: 2 });
+  assert.equal(suggestQuantity("1 tab at bedtime", 100, { drug: "x (Tablet)" }), null);
+  assert.equal(suggestQuantity("1 tab prn", 30, { drug: "x (Tablet)" }), null);
+});

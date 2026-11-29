@@ -318,3 +318,30 @@ export const SIG_GLOSSARY: Array<{ code: string; meaning: string }> = [
   { code: "TOP", meaning: "topically" },
   { code: "INH", meaning: "inhaled" },
 ];
+
+
+/** The strength field must be the strength of one tablet / capsule ("60 mg"); dosing text in it ("375 mg at bedtime plus ...") is not a strength. */
+export function cleanStrength(raw: string | undefined | null): string {
+  const t = String(raw ?? "").trim();
+  if (/\b(at|plus|every|daily|bedtime|morning|afternoon|evening|night|twice|once|per|day|days|add)\b/i.test(t) || t.length > 30) return "";
+  return t;
+}
+
+/** Days written as "for 100 days" / "dispense for 100 days" / "1 year" in text (old faxes read before days_supply existed). */
+export function daysIn(text: string | undefined | null): number {
+  const m = String(text ?? "").toLowerCase().match(/(?:dispense|supply|for|x)\s*(\d+)\s*(day|week|month|year)s?\b/);
+  if (!m) return 0;
+  return Number(m[1]) * ({ day: 1, week: 7, month: 30, year: 365 } as Record<string, number>)[m[2]];
+}
+
+/** Quantity a simple sig adds up to over `days` days (1 TAB PO BID x 100 days = 200). null when the sig is not a plain dose x frequency. */
+export function suggestQuantity(sig: string, days: number, opts: { drug?: string; strength?: string } = {}): { qty: number; perDay: number } | null {
+  if (!sig || !(days > 0)) return null;
+  const n = normalizeSig(sig, { drug: opts.drug, strength: opts.strength, style: null, known: [] });
+  const [dose, unit, , , freq, when, prn, , , rest] = n.key.split("|");
+  if (!n.confident || prn || rest || when || !/^(TAB|CAP)$/.test(unit || "")) return null;
+  const doseN = dose === "1/2" ? 0.5 : /^\d+(\.\d+)?$/.test(dose) ? Number(dose) : NaN;
+  const times = ({ OD: 1, BID: 2, TID: 3, QID: 4 } as Record<string, number>)[freq];
+  if (!Number.isFinite(doseN) || !times) return null;
+  return { qty: Math.ceil(doseN * times * days), perDay: doseN * times };
+}

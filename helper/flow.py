@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.8"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.9"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1443,6 +1443,7 @@ class KrollDB:
             return []
         levels: Dict[int, List[Dict[str, Any]]] = {1: [], 2: [], 3: []}
         generics: Dict[str, int] = {}
+        wrong_strength: List[Dict[str, Any]] = []
         for drg_id, din, brand, gen, strg, form, mfr in rows:
             d = self._din8(din)
             if not d:
@@ -1456,8 +1457,7 @@ class KrollDB:
                 generics[gw] = generics.get(gw, 0) + 1
             all_words = all(w in both for w in words)
             cand_nums = self._nums(strg) or self._nums(both)
-            if fax_nums and not (fax_nums <= cand_nums and len(cand_nums) <= len(fax_nums) + 1):
-                continue                                   # strength must be the same number (4 is not 40, 5/325 is not 325)
+            strength_ok = not (fax_nums and not (fax_nums <= cand_nums and len(cand_nums) <= len(fax_nums) + 1))   # same number (4 is not 40, 5/325 is not 325)
             cparts = [x for x in re.split(r"/|\+|\band\b", gen_s) if re.search(r"[a-z]{4}", x)] or [""]
             generic_named = all(w in gen_s for w in words)
             combo = generic_named and len(cparts) > max(1, len(fax_parts))
@@ -1466,6 +1466,10 @@ class KrollDB:
                            or (fax_traits["cat"] and ct["cat"] and fax_traits["cat"] != ct["cat"]))
             label = " ".join(x for x in (str(brand or gen or "").strip(), str(strg or "").strip(), str(form or "").strip()) if x)
             item = {"drug_id": drg_id, "din": d, "name": label, "uses": 0, "manufacturer": str(mfr or "").strip()}
+            if not strength_ok:
+                if not combo and form_ok and (all_words or words[0] in gen_s or words[0] in brand_s):
+                    wrong_strength.append(item)
+                continue
             if all_words and not combo and form_ok:
                 levels[1].append(item)
             elif not combo and (all_words or words[0] in gen_s or words[0] in brand_s):
@@ -1481,13 +1485,22 @@ class KrollDB:
             # same drug under any brand at the strength on the fax, as choices only (level 3: never auto-picked).
             if _via_generic:
                 return []
-            if generics:
-                gword = max(generics, key=lambda g: generics[g])
-                alt = self.search_drugs(gword, f"{strength} {drug_name}", _via_generic=True)
-                if alt:
-                    return [dict(x, level=3, via_generic=gword) for x in alt]
-            return self._search_via_dpd(drug_name, strength)
+            res = self._search_via_generic_or_dpd(drug_name, strength, generics)
+            if res:
+                return res
+            # Kroll has the drug, just not at this strength (e.g. pregabalin 375 mg = 300 + 75): list what it does have, choices only.
+            if wrong_strength:
+                return [dict(x, level=3, other_strength=True) for x in self._rank_by_use(wrong_strength)]
+            return []
         return self._rank_by_use(found)
+
+    def _search_via_generic_or_dpd(self, drug_name: str, strength: str, generics: Dict[str, int]) -> List[Dict[str, Any]]:
+        if generics:
+            gword = max(generics, key=lambda g: generics[g])
+            alt = self.search_drugs(gword, f"{strength} {drug_name}", _via_generic=True)
+            if alt:
+                return [dict(x, level=3, via_generic=gword) for x in alt]
+        return self._search_via_dpd(drug_name, strength)
 
     def _search_via_dpd(self, drug_name: str, strength: str) -> List[Dict[str, Any]]:
         """Kroll has nothing under this name. Ask Health Canada's drug database (through the cloud) which products this name and
@@ -3612,6 +3625,15 @@ def _drug_sigs(db: "KrollDB", cur, drug_ids: List[Any]) -> List[Dict[str, Any]]:
         return []
 
 
+def clean_strength(text: Any) -> str:
+    """The strength field must be the strength of ONE tablet / capsule ("60 mg", "125 mcg", "5/325 mg"). OCR sometimes puts the dosing
+    in it ("375 mg at bedtime plus 100 mg in the afternoon"): that is a sig, not a strength, so it is ignored for the product search."""
+    t = str(text or "").strip()
+    if re.search(r"\b(at|plus|every|daily|bedtime|morning|afternoon|evening|night|twice|once|per|day|days|add)\b", t, re.I) or len(t) > 30:
+        return ""
+    return t
+
+
 def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
     """DIN candidates for one medication on the fax, the pick (if clear), the patient's last Rx of it, and the DIN to auto-fill."""
     rx = db.cfg.rx_schema
@@ -3620,7 +3642,7 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
         return empty, None, ""
     last_rx = None
     fill_din = ""
-    cands = db.search_drugs(med.get("drug_name", ""), med.get("strength", ""))
+    cands = db.search_drugs(med.get("drug_name", ""), clean_strength(med.get("strength", "")))
     pat_id = kp.get("pat_id") if kp and kp.get("status") in ("exact", "corrected", "ambiguous") else None
     hist: Dict[Any, Dict[str, Any]] = {}
     if cands and pat_id is not None and rx.get("rx_table") and rx.get("rx_pat_id") and rx.get("rx_drug_id"):
@@ -3635,7 +3657,8 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
     out_c = []
     for c in cands[:5]:
         h = hist.get(c["drug_id"])
-        out_c.append({"din": c["din"], "name": c["name"], "uses": c.get("uses", 0), "in_history": bool(h), "exact": c.get("level", 1) == 1})
+        out_c.append({"din": c["din"], "name": c["name"], "uses": c.get("uses", 0), "in_history": bool(h), "exact": c.get("level", 1) == 1,
+                      "other_strength": bool(c.get("other_strength"))})
     fax_din = re.sub(r"\D", "", str(med.get("din") or ""))
     in_kroll = any(c["din"].lstrip("0") == fax_din.lstrip("0") for c in out_c) if fax_din else False
     pick, reason = None, ""

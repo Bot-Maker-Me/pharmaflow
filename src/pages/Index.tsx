@@ -6,12 +6,13 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/store/app-store";
-import { normalizeSig, setSigStyle, type SigStyle } from "@/lib/sig";
+import { normalizeSig, cleanStrength, daysIn, suggestQuantity, setSigStyle, type SigStyle } from "@/lib/sig";
 
 interface FaxMed {
   drug_name?: string;
   strength?: string;
   quantity?: number;
+  days_supply?: number;
   refills?: number;
   sig?: string;
   din?: string;
@@ -236,7 +237,7 @@ export default function Intake() {
           din_source: fillDin ? "kroll_unique_match" : "kroll_candidates",
           din_candidates: en.drug.candidates.map((c) => ({ din: c.din, brand: c.name, company: "", strength: m?.strength || "", form: "", uses: c.uses })),
         } : {}),
-        strength: m?.strength || "",
+        strength: cleanStrength(m?.strength),
         quantity: Number(m?.quantity) || 0,
         refills: Number(m?.refills) || 0,
         sig: ns0.sig || m?.sig || "",
@@ -262,7 +263,16 @@ export default function Intake() {
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),
           ...(dr?.status === "by_name" && dr.licence && s?.prescriber?.license_number && dr.licence.replace(/\W/g, "") !== s.prescriber.license_number.replace(/\W/g, "") ? [`Kroll has licence ${dr.licence} for Dr ${dr.first} ${dr.last}; the fax says ${s.prescriber.license_number} - check which is right`] : []),
           ...(dr?.status === "several" ? [`Several doctors in Kroll match "${s?.prescriber?.name}" and the licence is missing - pick the doctor in Kroll`] : []),
-          ...(en?.drug?.candidates?.length && en.drug.candidates.every((c) => (c as { exact?: boolean }).exact === false) ? [`Kroll has no "${m?.drug_name}" at ${m?.strength || "this strength"} - these are the same drug at that strength under other names. Staff pick the DIN`] : []),
+          ...(m?.strength && !cleanStrength(m.strength) ? [`Strength on the fax reads "${m.strength}" - that is a dosing schedule, not the strength of one ${/capsule/i.test(m.drug_name || "") ? "capsule" : "tablet"}. Work out the dosing from the Kroll strengths listed and check the sig`] : []),
+          ...((): string[] => {
+            if (Number(m?.quantity) > 0) return [];
+            const days = Number(m?.days_supply) || daysIn(m?.sig) || daysIn(m?.strength);
+            if (!days) return [];
+            const sq = suggestQuantity(ns0.sig || m?.sig || "", days, { drug: m?.drug_name, strength: cleanStrength(m?.strength) });
+            return [sq ? `No quantity on the fax, only ${days} days. ${ns0.sig} for ${days} days = ${sq.qty} - check it, then enter it` : `No quantity on the fax, only ${days} days - work out the quantity from the sig`];
+          })(),
+          ...(en?.drug?.candidates?.length && en.drug.candidates.some((c) => (c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${cleanStrength(m?.strength) || "the strength on the fax"} - listing the strengths Kroll does have. Staff pick the product(s)`] : []),
+          ...(en?.drug?.candidates?.length && en.drug.candidates.every((c) => (c as { exact?: boolean }).exact === false && !(c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${m?.strength || "this strength"} - these are the same drug at that strength under other names. Staff pick the DIN`] : []),
           ...(en?.drug && !faxDin && !fillDin && en.drug.candidates.length > 1 ? [`${en.drug.candidates.length} Kroll products match this drug - staff pick the DIN`] : []),
           ...(lr ? [`Kroll's last Rx of this drug${lr.filled ? ` (${lr.filled})` : ""}: sig "${lr.sig ?? "?"}", qty ${lr.qty ?? "?"}, refills ${lr.refills ?? "?"}${m?.quantity && lr.qty != null && Number(lr.qty) !== Number(m.quantity) ? " - quantity differs from the fax" : ""}`] : []),
           ...((s?.medications ?? []).slice(1).flatMap((mx, i) => {
