@@ -341,7 +341,7 @@ export default function Intake() {
       for (let i = 0; i < existing.medications.length && i < faxMeds.length; i++) {
         const base = existing.medications[i];
         const sp = en.meds?.[i]?.drug?.splits ?? (i === 0 ? en.drug?.splits : undefined);
-        if (!sp?.length || base.din || base.id.startsWith("split-") || existing.medications.some((x) => x.id.startsWith(`split-${fax.mail_id}-${i}-`))) continue;
+        if (!sp?.length || (base.din && base.din !== (en.meds?.[i]?.din_fill || (i === 0 ? en.fills?.din : ""))) || base.id.startsWith("split-") || existing.medications.some((x) => x.id.startsWith(`split-${fax.mail_id}-${i}-`))) continue;
         const built = buildSplitRows({ drug_name: base.drug_name, sig: faxMeds[i]?.sig || "", refills: base.refills }, sp);
         if (!built.rows.length) continue;
         const added = built.rows.map((r, k) => ({

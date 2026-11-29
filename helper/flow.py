@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.11"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.12"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3821,6 +3821,8 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
         splits = dose_splits(db, med)
     except Exception as exc:  # noqa: BLE001
         db.log.debug("dose split failed: %s", exc)
+    if splits:                                           # the dose has no single product: a history pick of one strength would be wrong
+        pick, reason = None, ""
     for sp in splits:                                    # the part products first, so staff can click them
         for pr in sp["pairs"]:
             for part in pr["parts"]:
