@@ -90,7 +90,7 @@ function keyOf(k: string, drug?: string): { key: string; confident: boolean } {
   return v;
 }
 
-export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyle | null; known?: string[] } = {}): NormalizedSig {
+export function normalizeSig(raw: string, opts: { drug?: string; strength?: string; style?: SigStyle | null; known?: string[] } = {}): NormalizedSig {
   const hint = opts;
   const out: NormalizedSig = { sig: "", note: "", dropped: [], warnings: [], confident: true, key: "", source: "standard" };
   let t = ` ${String(raw ?? "")} `;
@@ -133,6 +133,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
 
   // 4. frequency
   let freq = "";
+  let timesPhrase = false;                                                   // "1 time daily" / "2 times a day": the number is the frequency, not the dose
   let m: RegExpMatchArray | null;
   if ((m = take(/\bevery\s*(\d+)\s*(?:-|to)\s*(\d+)\s*(?:hours?|hrs?|h)\b|\bq\s*(\d+)\s*-\s*(\d+)\s*h\b/))) freq = `Q${m[1] ?? m[3]}-${m[2] ?? m[4]}H`;
   else if ((m = take(/\bevery\s*(\d+)\s*(?:hours?|hrs?|h)\b|\bq\s*(\d+)\s*h\b/))) freq = `Q${m[1] ?? m[2]}H`;
@@ -141,6 +142,7 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
   else if (take(/\b(?:once\s+(?:a|per)?\s*week(?:ly)?|weekly|every week|once weekly)\b/)) freq = "ONCE WEEKLY";
   else if ((m = take(/\b(\d)\s*(?:times?|x)\s*(?:a|per|each)?\s*day\b|\b(\d)\s*(?:times?|x)\s*daily\b/))) {
     const n = Number(m[1] ?? m[2]);
+    timesPhrase = true;
     freq = n === 1 ? "OD" : n === 2 ? "BID" : n === 3 ? "TID" : n === 4 ? "QID" : `${n} TIMES DAILY`;
   } else if (take(/\b(?:four times (?:a day|daily)|qid|q\.?i\.?d)\b/)) freq = "QID";
   else if (take(/\b(?:three times (?:a day|daily)|thrice daily|tid)\b/)) freq = "TID";
@@ -209,6 +211,25 @@ export function normalizeSig(raw: string, opts: { drug?: string; style?: SigStyl
     const d = (hint.drug ?? "").toLowerCase();
     unit = /capsule|\bcap\b/.test(d) ? "CAP" : /tablet|\btab\b/.test(d) ? "TAB" : "";
     if (!unit) out.warnings.push("No unit (tablet / capsule ...) in the sig");
+  }
+  // The fax often gives the product strength instead of the tablet count ("60 mg 1 time daily", "125 mcg 1 time daily").
+  // For a tablet / capsule that is 1 unit (strength / tablet strength units), never "60 MG".
+  {
+    const d = (hint.drug ?? "").toLowerCase();
+    const solid = /capsule|\bcap\b/.test(d) ? "CAP" : /tablet|\btab\b/.test(d) ? "TAB" : "";
+    if (solid) {
+      const sm = String(hint.strength ?? "").toLowerCase().match(/(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g)\b/);
+      const sameUnit = (a: string, b: string): boolean => a.replace(/^(µg|ug)$/, "mcg") === b.replace(/^(µg|ug)$/, "mcg");
+      if (dose && /^(MG|MCG|G)$/.test(unit) && sm && sameUnit(unit.toLowerCase(), sm[2]) && /^\d+(\.\d+)?$/.test(dose)) {
+        const ratio = Number(dose) / Number(sm[1]);
+        if (ratio === 1) { dose = "1"; unit = solid; }
+        else if (ratio === 0.5) { dose = "1/2"; unit = solid; out.warnings.push(`${hint.strength ? "Dose written as " + dd?.[0]?.trim() : "Dose"} = half a ${solid === "TAB" ? "tablet" : "capsule"} of ${hint.strength} - check`); }
+        else if (Number.isInteger(ratio) && ratio >= 2 && ratio <= 6) { dose = String(ratio); unit = solid; out.warnings.push(`Dose written as ${dd?.[0]?.trim()} = ${ratio} x ${hint.strength} - check the number of ${solid === "TAB" ? "tablets" : "capsules"}`); }
+      } else if (!dose && timesPhrase) {
+        dose = "1"; unit = solid;
+        out.warnings.push(`1 ${solid === "TAB" ? "tablet" : "capsule"} assumed - the fax only says how often, not how many - check`);
+      }
+    }
   }
   if (freq === "UD" && !dose) route = "";                                   // "TAKE PO UD" means the same as "T UD"
   // oral solids are taken by mouth: the PMS sig always says so

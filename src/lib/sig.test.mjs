@@ -127,3 +127,22 @@ test("sigs that start with TAKE / TK, UD, and messy free text", async () => {
   const messy = normalizeSig("TAKE 1 QAM & 1 HS", { style: st, known: [] });
   assert.equal(messy.sig, "TAKE 1 QAM & 1 HS"); assert.equal(messy.confident, false);   // never a scrambled rewrite
 });
+
+test("fax gives strength + 'N time daily': that is 1 tablet, not '60 MG'", () => {
+  const r = normalizeSig("60 mg 1 time daily", { drug: "edoxaban (Tablet)", strength: "60 mg" });
+  assert.equal(r.sig, "1 TAB PO OD");
+  assert.equal(normalizeSig("12.5 mg BID for 100 days", { drug: "metoprolol (Tablet)", strength: "12.5 mg" }).sig, "1 TAB PO BID X 100D");
+});
+test("'1 time daily' with no dose assumes 1 tablet and warns", () => {
+  const r = normalizeSig("1 time daily", { drug: "Eltroxin (Tablet)", strength: "125 mcg" });
+  assert.equal(r.sig, "1 TAB PO OD");
+  assert.ok(r.warnings.some((w) => /assumed/.test(w)));
+});
+test("mg dose that is a multiple of the strength becomes a tablet count with a warning", () => {
+  const r = normalizeSig("100 mg once daily", { drug: "X (Tablet)", strength: "50 mg" });
+  assert.equal(r.sig, "2 TAB PO OD");
+  assert.ok(r.warnings.length > 0);
+});
+test("a real mg dose is left alone when the drug is not a tablet", () => {
+  assert.match(normalizeSig("60 mg once daily", { drug: "X (Solution)", strength: "60 mg" }).sig, /60 MG/);
+});

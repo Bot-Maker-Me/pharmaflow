@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { medicationIssues, medicationLevel } from "@/lib/confidence";
 import { toPmsSig } from "@/lib/sig";
-import { DIN_STATUS_META } from "@/services/dpd";
+import { DIN_STATUS_META, effectiveDinStatus } from "@/services/dpd";
 import { cn } from "@/lib/utils";
 import type { DinCandidate, Medication, Script } from "@/lib/types";
 import { useAppStore } from "@/store/app-store";
@@ -45,8 +45,8 @@ export function MedicationCard({
   const focusKey = `med.${medication.id}`;
   const level = medicationLevel(medication);
   const issues = medicationIssues(medication);
-  const statusMeta = DIN_STATUS_META[medication.din_status];
-  const StatusIcon = DIN_ICON[medication.din_status];
+  const statusMeta = DIN_STATUS_META[effectiveDinStatus(medication).status];
+  const StatusIcon = DIN_ICON[effectiveDinStatus(medication).status];
 
   const patch = (changes: Partial<Medication>) => updateMedication(script.id, medication.id, changes);
 
@@ -158,9 +158,11 @@ export function MedicationCard({
               ? "Compound — keyed manually in the PMS"
               : medication.din_source && DIN_SOURCE_LABEL[medication.din_source] && medication.din_source !== "fax"
                 ? `${DIN_SOURCE_LABEL[medication.din_source]}${medication.din_source === "staff_selected" ? "" : " — please confirm"}`
-                : medication.din_status === "verified"
-                  ? "Matched in Health Canada DPD"
-                  : "Not found in the DPD extract"
+                : effectiveDinStatus(medication).inKroll
+                  ? "Found in Kroll"
+                  : medication.din_status === "verified"
+                    ? "Matched in Health Canada DPD"
+                    : "Not a Kroll product for this drug - check it"
           }
         />
         {medication.din_candidates?.length && !medication.is_compound ? (

@@ -1,4 +1,5 @@
 import type { ConfidenceLevel, Medication, Script } from "./types";
+import { effectiveDinStatus } from "@/services/dpd";
 
 export interface ConfidenceThresholds {
   high: number;
@@ -71,9 +72,10 @@ export function medicationLevel(
   med: Medication,
   t: ConfidenceThresholds = DEFAULT_THRESHOLDS,
 ): ConfidenceLevel {
+  const ds = effectiveDinStatus(med).status;
   const requiresCheck =
-    med.din_status === "unverified" ||
-    med.din_status === "invalid" ||
+    ds === "unverified" ||
+    ds === "invalid" ||
     !med.drug_name.trim() ||
     !med.strength.trim();
   return fieldLevel(med.confidence, { verified: !requiresCheck, requiresCheck: med.is_compound }, t);
@@ -84,9 +86,10 @@ export function medicationIssues(med: Medication): string[] {
   if (med.is_compound) issues.push("Custom compound — no DIN on file");
   if (!med.drug_name.trim()) issues.push("Drug name missing");
   if (!med.strength.trim()) issues.push("Strength missing");
-  if (med.din_status === "unverified" && med.din)
-    issues.push(`DIN ${med.din} not found in Health Canada DPD extract`);
-  if (med.din_status === "invalid") issues.push(`DIN ${med.din} fails the 8-digit check digit`);
+  const ds = effectiveDinStatus(med).status;
+  if (ds === "unverified" && med.din)
+    issues.push(`DIN ${med.din} is not a Kroll product for this drug - check it`);
+  if (ds === "invalid") issues.push(`DIN ${med.din} is not 8 digits`);
   if (!med.din && !med.is_compound) issues.push("No DIN captured");
   if (med.quantity <= 0) issues.push("Quantity missing or zero");
   if (!med.sig.trim()) issues.push("Sig / directions missing");
@@ -99,8 +102,8 @@ export function scriptLevel(script: Script, t: ConfidenceThresholds = DEFAULT_TH
   let level = levelForScore(script.overallConfidence, t);
   const hasMedicationFlag = script.medications.some(
     (m) =>
-      m.din_status === "unverified" ||
-      m.din_status === "invalid" ||
+      effectiveDinStatus(m).status === "unverified" ||
+      effectiveDinStatus(m).status === "invalid" ||
       m.is_compound ||
       !m.drug_name.trim() ||
       !m.strength.trim(),

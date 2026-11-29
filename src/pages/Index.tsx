@@ -194,7 +194,7 @@ export default function Intake() {
         const ds = em?.drug?.sigs ?? (i === 0 ? en?.drug?.sigs : undefined) ?? [];
         return [lr0?.sig, ...ds.map((x) => x.sig)].filter((x): x is string => Boolean(x));
       };
-      const ns0 = normalizeSig(m?.sig || "", { drug: m?.drug_name, known: knownFor(0) });
+      const ns0 = normalizeSig(m?.sig || "", { drug: m?.drug_name, strength: m?.strength, known: knownFor(0) });
       const sigFlags = (label: string, raw: string | undefined, n: ReturnType<typeof normalizeSig>): string[] => {
         const f: string[] = [];
         if (raw && n.sig && n.sig.replace(/\s+/g, " ") !== raw.toUpperCase().replace(/\s+/g, " ")) f.push(`${label}Sig written as "${raw.trim()}" - typed as "${n.sig}"${n.source === "history" ? " (same meaning as a sig your pharmacy already used for this drug)" : n.source === "style" ? " (your pharmacy's usual wording)" : ""}`);
@@ -224,7 +224,7 @@ export default function Intake() {
             strength: mx?.strength || "",
             quantity: Number(mx?.quantity) || 0,
             refills: Number(mx?.refills) || 0,
-            sig: normalizeSig(mx?.sig || "", { drug: mx?.drug_name, known: knownFor(i + 1) }).sig || mx?.sig || "",
+            sig: normalizeSig(mx?.sig || "", { drug: mx?.drug_name, strength: mx?.strength, known: knownFor(i + 1) }).sig || mx?.sig || "",
             is_compound: Boolean(mx?.is_compound),
             ...(em?.drug?.candidates?.length && (!dinX || fillX) ? {
               din_source: fillX ? "kroll_unique_match" : "kroll_candidates",
@@ -256,7 +256,7 @@ export default function Intake() {
           ...(useKroll && s?.patient?.dob && kp.dob && kp.matched_by !== "dob" && kp.dob !== s.patient.dob ? [`Date of birth on the fax (${s.patient.dob}) differs from Kroll (${kp.dob}) - check the patient`] : []),
           ...(fillDoc ? [`Doctor name on the fax ("${s?.prescriber?.name}") replaced by Kroll's "${fillDoc}", found by the clinic's phone / fax / address - check it`] : []),
           ...sigFlags("", m?.sig, ns0),
-          ...(s?.medications ?? []).slice(1).flatMap((mx, i) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name, known: knownFor(i + 1) }))),
+          ...(s?.medications ?? []).slice(1).flatMap((mx, i) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name, strength: mx?.strength, known: knownFor(i + 1) }))),
           ...(fillLic ? [`Licence ${fillLic} filled in from Kroll (Dr ${dr?.first} ${dr?.last}, found by name) - the fax had none`] : []),
           ...(fillDin ? [`DIN ${fillDin} taken from Kroll (${en?.drug?.reason})${faxDin ? `; replaces ${faxDin} read from the fax, which is not a Kroll product` : ""} - check it is the product you want`] : []),
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),
@@ -318,7 +318,7 @@ export default function Intake() {
         const em2 = en.meds?.[i];
         const knownFor2 = (_i: number): string[] => [em2?.last_rx?.sig, ...(em2?.drug?.sigs ?? []).map((x) => x.sig)].filter((x): x is string => Boolean(x));
         const raw = faxMeds[i]?.sig || "";
-        const ns = normalizeSig(raw, { drug: med.drug_name, known: knownFor2(i) }).sig;
+        const ns = normalizeSig(raw, { drug: med.drug_name, strength: med.strength, known: knownFor2(i) }).sig;
         if (raw && ns && med.sig === raw && ns !== raw) updateMedication(existing.id, med.id, { sig: ns });
         const f = en.meds?.[i]?.din_fill || (i === 0 ? en.fills?.din : "");
         const rep = en.meds?.[i]?.drug?.replaces || "";

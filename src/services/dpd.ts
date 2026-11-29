@@ -40,15 +40,33 @@ export function dinFromBase(base: string): string {
 export function normaliseDin(raw: string): string {
   const digits = String(raw ?? "").replace(/\D/g, "");
   if (digits.length === 8) return digits;
-  if (digits.length === 7) return dinFromBase(digits);
+  if (digits.length === 7) return digits.padStart(8, "0");        // a lost leading zero (DINs are 8 digits)
   if (digits.length > 8) return digits.slice(-8);
   return digits;
 }
 
+/**
+ * Health Canada DINs are 8 digits and have NO check digit (a real product like 02554224 would fail a checksum),
+ * so only the format is checked. Whether the product exists is decided by Kroll / the DPD sample, not by arithmetic.
+ */
 export function isValidDinFormat(din: string): boolean {
   const digits = normaliseDin(din);
-  if (digits.length !== 8) return false;
-  return checkDigit(digits.slice(0, 7)) === Number(digits[7]);
+  return digits.length === 8 && !/^0+$/.test(digits);
+}
+
+/**
+ * Status as shown to staff: a DIN that is one of the Kroll products found for this drug is a real, dispensed product,
+ * whatever the small offline DPD sample says.
+ */
+export function effectiveDinStatus<T extends { din: string; din_status: DinStatus; din_candidates?: Array<{ din: string; brand?: string }> }>(
+  med: T,
+): { status: DinStatus; product?: string; inKroll: boolean } {
+  if (med.din_status === "compound") return { status: "compound", inKroll: false };
+  const digits = normaliseDin(med.din);
+  const hit = digits ? med.din_candidates?.find((c) => normaliseDin(c.din) === digits) : undefined;
+  if (hit) return { status: "verified", product: hit.brand ? `${hit.brand} (found in Kroll)` : "Found in Kroll", inKroll: true };
+  if (med.din_status === "invalid" && isValidDinFormat(digits)) return { status: "unverified", inKroll: false };
+  return { status: med.din_status, inKroll: false };
 }
 
 interface SeedRecord extends Omit<DpdRecord, "din"> {

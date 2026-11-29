@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { LEVEL_STYLES, fieldLevel, scriptIssues, scriptLevel, STATUS_STYLES } from "@/lib/confidence";
-import { DIN_STATUS_META } from "@/services/dpd";
+import { DIN_STATUS_META, effectiveDinStatus } from "@/services/dpd";
 import { cn } from "@/lib/utils";
 import type { Script } from "@/lib/types";
 import { useAppStore } from "@/store/app-store";
@@ -208,10 +208,10 @@ export function ScriptWorkspace({
             <div key={medication.id} className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-medium text-foreground">#{index + 1}</span>
               <span className="font-mono text-muted-foreground">{medication.din || "—"}</span>
-              <Badge variant="outline" className={cn("gap-1", DIN_STATUS_META[medication.din_status].chip)}>
-                {DIN_STATUS_META[medication.din_status].label}
+              <Badge variant="outline" className={cn("gap-1", DIN_STATUS_META[effectiveDinStatus(medication).status].chip)}>
+                {effectiveDinStatus(medication).inKroll ? "Found in Kroll" : DIN_STATUS_META[effectiveDinStatus(medication).status].label}
               </Badge>
-              <span className="truncate text-muted-foreground">{medication.din_product ?? ""}</span>
+              <span className="truncate text-muted-foreground">{effectiveDinStatus(medication).product ?? medication.din_product ?? ""}</span>
               <ScoreChip
                 level={medication.confidence >= 0.9 ? "high" : medication.confidence >= 0.7 ? "medium" : "low"}
                 score={medication.confidence}

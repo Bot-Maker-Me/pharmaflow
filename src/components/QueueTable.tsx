@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { STATUS_STYLES, scriptLevel } from "@/lib/confidence";
 import { cn } from "@/lib/utils";
+import { effectiveDinStatus } from "@/services/dpd";
 import type { Script } from "@/lib/types";
 
 export function QueueTable({
@@ -44,7 +45,7 @@ export function QueueTable({
           const statusMeta = STATUS_STYLES[script.status];
           const primary = script.medications[0];
           const hasDinIssue = script.medications.some(
-            (med) => med.din_status === "unverified" || med.din_status === "invalid",
+            (med) => ["unverified", "invalid"].includes(effectiveDinStatus(med).status),
           );
           const hasCompound = script.medications.some((med) => med.is_compound);
 
