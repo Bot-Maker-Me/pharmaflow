@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/store/app-store";
+import { buildSplitRows } from "@/lib/splitMeds";
 import { normalizeSig, cleanStrength, daysIn, suggestQuantity, setSigStyle, type SigStyle } from "@/lib/sig";
 
 interface FaxMed {
@@ -271,10 +272,6 @@ export default function Intake() {
             const sq = suggestQuantity(ns0.sig || m?.sig || "", days, { drug: m?.drug_name, strength: cleanStrength(m?.strength) });
             return [sq ? `No quantity on the fax, only ${days} days. ${ns0.sig} for ${days} days = ${sq.qty} - check it, then enter it` : `No quantity on the fax, only ${days} days - work out the quantity from the sig`];
           })(),
-          ...(en?.drug?.splits ?? []).map((sp) => {
-            const pr = sp.pairs[0];
-            return `Kroll has no single ${sp.dose} ${m?.drug_name ?? ""} product. This pharmacy filled ${sp.dose} as ${pr.parts.map((p) => p.strength).join(" + ")} ${pr.n} times (24 months): DIN ${pr.parts.map((p) => p.din).join(" + ")}. Pharmacist decides`;
-          }),
           ...(en?.drug?.candidates?.length && !(en.drug.splits ?? []).length && en.drug.candidates.some((c) => (c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${cleanStrength(m?.strength) || "the strength on the fax"} - listing the strengths Kroll does have. Staff pick the product(s)`] : []),
           ...(en?.drug?.candidates?.length && en.drug.candidates.every((c) => (c as { exact?: boolean }).exact === false && !(c as { other_strength?: boolean }).other_strength) ? [`Kroll has no "${m?.drug_name}" at ${m?.strength || "this strength"} - these are the same drug at that strength under other names. Staff pick the DIN`] : []),
           ...(en?.drug && !faxDin && !fillDin && en.drug.candidates.length > 1 ? [`${en.drug.candidates.length} Kroll products match this drug - staff pick the DIN`] : []),
@@ -339,6 +336,23 @@ export default function Intake() {
         const rep = en.meds?.[i]?.drug?.replaces || "";
         if (f && (!med.din || (rep && med.din.replace(/\D/g, "") === rep))) updateMedication(existing.id, med.id, { din: f });
       });
+      // A dose with no single Kroll product (375 mg = 300 + 75): enter it the way this pharmacy has filled it before - one line per strength,
+      // DIN filled in. Staff can change or delete the lines.
+      for (let i = 0; i < existing.medications.length && i < faxMeds.length; i++) {
+        const base = existing.medications[i];
+        const sp = en.meds?.[i]?.drug?.splits ?? (i === 0 ? en.drug?.splits : undefined);
+        if (!sp?.length || base.din || base.id.startsWith("split-") || existing.medications.some((x) => x.id.startsWith(`split-${fax.mail_id}-${i}-`))) continue;
+        const built = buildSplitRows({ drug_name: base.drug_name, sig: faxMeds[i]?.sig || "", refills: base.refills }, sp);
+        if (!built.rows.length) continue;
+        const added = built.rows.map((r, k) => ({
+          id: `split-${fax.mail_id}-${i}-${k}`, drug_name: r.drug_name, din: r.din, strength: r.strength, quantity: 0, refills: r.refills, sig: r.sig,
+          is_compound: false, confidence: 0.9, din_status: "verified" as const,
+          field_scores: { drug_name: 0.85, din: 0.7, strength: 0.9, quantity: 0.3, refills: 0.9, sig: 0.7 },
+        }));
+        const meds = built.replace ? [...existing.medications.slice(0, i), ...added, ...existing.medications.slice(i + 1)] : [...existing.medications, ...added];
+        updateScript(existing.id, { medications: meds as typeof existing.medications, flags: [...existing.flags, ...built.flags] });
+        break;
+      }
     });
     rows.filter((f) => f.is_prescription !== false).forEach((fax) => {
       if (!firstSeen.current.has(fax.mail_id)) firstSeen.current.set(fax.mail_id, now);
