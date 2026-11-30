@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.8"
+VERSION = "1.5.9"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -104,6 +104,32 @@ class Settings:
 
 SETTINGS = Settings()
 _autofill_lock = threading.Lock()
+_lock_since = 0.0
+_LOCK_MAX_SEC = 120
+
+
+def _grab():
+    """Take the autofill lock without waiting. A run that has held it for 2+ minutes is stuck (staff closed the window
+    mid-run, Kroll hung): drop that lock and use a fresh one, so one stuck run never blocks the helper until a restart."""
+    global _autofill_lock, _lock_since
+    lk = _autofill_lock
+    if lk.acquire(blocking=False):
+        _lock_since = time.monotonic()
+        return lk
+    if time.monotonic() - _lock_since > _LOCK_MAX_SEC:
+        log.warning("Autofill lock was held for over %ss: starting fresh", _LOCK_MAX_SEC)
+        _autofill_lock = threading.Lock()
+        _autofill_lock.acquire()
+        _lock_since = time.monotonic()
+        return _autofill_lock
+    return None
+
+
+def _drop(lk) -> None:
+    try:
+        lk.release()
+    except RuntimeError:
+        pass
 
 if pyautogui is not None:
     pyautogui.FAILSAFE = True
@@ -613,7 +639,8 @@ def kroll_open_fax():
         return jsonify({"status": "error", "message": "received (fax time) is required"}), 400
     if SETTINGS.dry_run:
         return jsonify({"status": "ok", "message": "dry-run: would open the fax in Kroll"})
-    if not _autofill_lock.acquire(blocking=False):
+    lk = _grab()
+    if lk is None:
         return jsonify({"status": "error", "message": "Another autofill is already running"}), 429
     try:
         try:
@@ -639,7 +666,7 @@ def kroll_open_fax():
         log.exception("open-fax failed")
         return jsonify({"status": "error", "message": f"Could not open the fax: {str(exc)[:100]}"}), 500
     finally:
-        _autofill_lock.release()
+        _drop(lk)
 
 
 @app.route("/autofill", methods=["POST", "OPTIONS"])
@@ -663,7 +690,8 @@ def autofill():
         data = validate_data(raw, KROLL_STEPS[step] if step else None)
     except ValidationError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
-    if not _autofill_lock.acquire(blocking=False):
+    lk = _grab()
+    if lk is None:
         return jsonify({"status": "error", "message": "Another autofill is already running"}), 429
     try:
         if not SETTINGS.dry_run:
@@ -681,7 +709,7 @@ def autofill():
         log.exception("autofill failed")
         return jsonify({"status": "error", "message": f"Autofill failed: {exc}"}), 500
     finally:
-        _autofill_lock.release()
+        _drop(lk)
     if SETTINGS.dry_run:
         message = f"[DRY RUN] {message} (no keys were sent)"
     return jsonify({"status": "success", "message": message, "target_system": target})
