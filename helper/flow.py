@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.15"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.16"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -1946,6 +1946,15 @@ class CloudClient:
         except requests.RequestException:
             return False
 
+    def stored_fax_ids(self, ids: List[int]) -> Optional[set]:
+        """Which of these faxes the cloud really holds (None = could not ask)."""
+        try:
+            resp = self.session.get(self._sibling("agent-fax"), params={"have": ",".join(str(i) for i in ids[:200]), "store_id": self.cfg.store_id},
+                                    timeout=CLOUD_TIMEOUT_SEC)
+            return {int(x) for x in (resp.json().get("have") or [])} if resp.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            return None
+
     def get_open_faxes(self) -> List[Dict[str, Any]]:
         """Pending prescription faxes with the Kroll patient and the DINs that would count as filled."""
         try:
@@ -2518,6 +2527,7 @@ class PharmFlowAgent:
         self._last_compare = -COMPARE_EVERY_SEC
         self._last_recheck = -RECHECK_EVERY_SEC
         self._last_inbound = -INBOUND_FAX_EVERY_SEC
+        self._fax_retry: Dict[int, float] = {}
         self._last_fax_learn = -FAX_LEARN_EVERY_SEC
         self._running = True
         self.log.info(
@@ -2664,13 +2674,16 @@ class PharmFlowAgent:
                                   item["mail_id"], kp["status"], kp["score"], kp["n_dob"])
         except Exception as exc:
             self.log.warning("Patient lookup by date of birth failed: %s", str(exc)[:120])
+        stored = self.cloud.stored_fax_ids([int(f["mail_id"]) for f in faxes]) if faxes else None
         done = 0
         for fax in reversed(faxes):                              # oldest first
             if done >= INBOUND_FAX_PER_CYCLE:
                 break
             mid = int(fax["mail_id"])
             if self.store.fax_done(mid):
-                continue
+                # A fax given up on (cloud could not read it) is not stored in the cloud: try it again every 15 minutes.
+                if not (stored is not None and mid not in stored and time.monotonic() >= self._fax_retry.get(mid, 0)):
+                    continue
             sender = str(fax["from"] or "")
             if any(n and n in sender for n in self.cfg.inbound_fax_ignore):
                 self.store.fax_mark_done(mid)
@@ -2700,6 +2713,7 @@ class PharmFlowAgent:
                 self.log.warning("Inbound fax Mail=%s read failed (%s) - try %d of %d", mid, err, tries, INBOUND_FAX_MAX_TRIES)
                 if tries >= INBOUND_FAX_MAX_TRIES:
                     self.store.fax_mark_done(mid)
+                    self._fax_retry[mid] = time.monotonic() + 900      # give up for now, look again in 15 minutes
 
     def _learn_from_pushed_faxes(self) -> None:
         """After staff push a fax to Kroll they may still change the sig there. Find the finished Rx, compare, and let

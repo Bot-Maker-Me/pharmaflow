@@ -209,6 +209,16 @@ async function listUnresolved(req, res, cfg) {
   return send(res, resp.ok ? 200 : 502, { ok: resp.ok, items: resp.ok ? await resp.json() : [] });
 }
 
+/** GET ?have=1,2,3&store_id= -> which of these mail ids the cloud already stores (agent-only). */
+async function listHave(req, res, cfg) {
+  const q = new URL(req.url, "http://x").searchParams;
+  const storeId = String(q.get("store_id") || "default").slice(0, 64);
+  const ids = String(q.get("have") || "").split(",").map(Number).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 200);
+  if (!cfg || !ids.length) return send(res, 200, { ok: true, have: [] });
+  const resp = await fetch(`${cfg.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=in.(${ids.join(",")})&select=mail_id`, { headers: sbHeaders(cfg.key) });
+  return send(res, resp.ok ? 200 : 502, { ok: resp.ok, have: resp.ok ? (await resp.json()).map((r) => r.mail_id) : [] });
+}
+
 /** GET ?open_faxes=1&store_id= -> pending prescription faxes with Kroll patient id and, per medication, every DIN that would count as "filled" (agent-only). */
 async function listOpenForFilledCheck(req, res, cfg) {
   const q = new URL(req.url, "http://x").searchParams;
@@ -363,6 +373,7 @@ export default async function handler(req, res) {
   if (!keyMatches(req.headers["x-api-key"], expected)) return send(res, 401, { error: "Unauthorized" });
   if (req.method === "GET") {
     const q = new URL(req.url, "http://x").searchParams;
+    if (q.get("have")) return listHave(req, res, supabaseConfig());
     if (q.get("open_faxes")) return listOpenForFilledCheck(req, res, supabaseConfig());
     if (q.get("unresolved")) return listUnresolved(req, res, supabaseConfig());
     return q.get("recent") ? listRecentScripts(req, res, supabaseConfig()) : listPendingLearn(req, res, supabaseConfig());
@@ -385,7 +396,10 @@ export default async function handler(req, res) {
   const storeId = String(body.store_id || "default").slice(0, 64);
 
   const { result, error } = await readFax(image);
-  if (error) return send(res, 200, { ok: false, ocr_error: error });   // 200 so the agent retries a few times, no spool
+  if (error) {
+    console.error(`[agent-fax] OCR failed for mail ${mailId}: ${String(error).slice(0, 300)}`);
+    return send(res, 200, { ok: false, ocr_error: error });
+  }   // 200 so the agent retries a few times, no spool
 
   const scripts = Array.isArray(result.scripts) ? result.scripts : [];
   const isRx = result.is_prescription === true && scripts.length > 0;
