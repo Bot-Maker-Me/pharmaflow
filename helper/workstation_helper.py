@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.14"
+VERSION = "1.5.15"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -504,7 +504,11 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                     "Pick the right one (the fuller name and address) and press Enter.")
         if n == 0:
             return "Kroll found no doctor with this licence. Search for the doctor yourself."
-        return "Doctor set from the licence number. Check the doctor name in Kroll."
+        if n == 1 and not SETTINGS.dry_run:
+            t.press("enter")                      # one doctor listed: Enter again to pick it and go on to the next step
+            time.sleep(0.8)
+            return "Doctor set from the licence number. Check the doctor name in Kroll."
+        return "Doctor searched from the licence number. Press Enter on the doctor in Kroll to pick it, then go on."
     if step == "drug":
         t.press("f5")
         t.paste(data["drug_name"])
