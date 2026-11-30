@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.6"
+VERSION = "1.5.7"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -366,6 +366,29 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             hits = kroll_driver.patient_hits()
         except Exception:  # noqa: BLE001 - reading the screen is optional
             pass
+        if hits == 0:
+            # The fax may misspell the name (fax "Saunders", Kroll "Saunder"): Kroll's search is a prefix search,
+            # so retry with the last name cut short, then with the last name alone.
+            raw = str(data["patient_lookup"])
+            last, _, first = raw.partition(",")
+            last, first = last.strip(), first.strip()
+            tries = []
+            if len(last) > 4:
+                tries.append(f"{last[:-1]}, {first}" if first else last[:-1])
+                tries.append(last[:-2])
+            for q in tries:
+                t.hotkey("ctrl", "a")
+                t.paste(q)
+                t.press("enter")
+                if not SETTINGS.dry_run:
+                    time.sleep(1.2)
+                try:
+                    import kroll_driver
+                    hits = kroll_driver.patient_hits()
+                except Exception:  # noqa: BLE001
+                    hits = None
+                if hits:
+                    break
         if hits == 0:
             return "Kroll found no patient with this name. Search for the patient yourself (or insert a new one)."
         if hits is not None and hits > 1:
