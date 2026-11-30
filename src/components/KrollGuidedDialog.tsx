@@ -106,12 +106,14 @@ export function KrollGuidedDialog({
     const opened = await openKrollFax(script.id);
     setOpenRes(opened);
     if (opened.ok) {
-      for (const step of ["patient", "doctor"] as KrollStep[]) {
+      // patient -> doctor -> the patient's history; only when the drug is not in the history does it go on to a new-drug search (DIN)
+      for (const step of ["patient", "doctor", "history", "drug"] as KrollStep[]) {
         setBusy(step);
         const r = await sendKrollStep(script.id, step);
         setResults((prev) => ({ ...prev, [step]: r }));
         setBusy(null);
         if (!r.ok) break;
+        if (step === "history" && !/not in the patient's history/i.test(r.message)) break;
       }
     }
     setAuto(false);
@@ -149,7 +151,7 @@ export function KrollGuidedDialog({
                 <p className="text-sm font-semibold">Open the fax in Kroll for me</p>
                 <p className="text-[11px] text-muted-foreground">
                   Kroll must be on Inbound Docs (Show: Pending). PharmFlow selects this fax, presses F2, picks "Use to process
-                  prescription(s)" and Process, then types the patient and the doctor. Do not touch the mouse while it runs.
+                  prescription(s)" and Process, then does the patient, the doctor and the history search, and the new-drug search only if the drug was not in the history. Do not touch the mouse while it runs.
                 </p>
               </div>
               <Button size="sm" className="shrink-0" disabled={!!busy || auto || offline} onClick={() => void runAuto()}>

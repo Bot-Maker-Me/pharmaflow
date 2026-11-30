@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.15"
+VERSION = "1.5.16"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -417,9 +417,9 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 if hits:
                     break
         if hits == 0:
-            return "Kroll found no patient with this name. Search for the patient yourself (or insert a new one)."
+            return "!Kroll found no patient with this name. Search for the patient yourself (or insert a new one)."
         if hits is not None and hits > 1:
-            return (f"Kroll lists {hits} patients with this name. Pick the right one (check the date of birth), "
+            return (f"!Kroll lists {hits} patients with this name. Pick the right one (check the date of birth), "
                     "then press Enter on it.")
         t.press("enter")                          # one patient listed: open it (the patient profile shows)
         if not SETTINGS.dry_run:
@@ -434,7 +434,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                     if kroll_driver.comment_dialog_open():
                         note = kroll_driver.read_and_close_comment()
                         if note is None:
-                            return ("Kroll shows an Important Patient Comment that could not be closed. Read it, press OK "
+                            return ("!Kroll shows an Important Patient Comment that could not be closed. Read it, press OK "
                                     "(and OK on any other), press Enter, then press the next step.")
                         notes.append(note)
                         deadline = time.monotonic() + 2.0      # another pop-up may follow
@@ -451,9 +451,9 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         try:
             import kroll_driver
             if kroll_driver.comment_dialog_open():
-                return "Nothing typed: Kroll shows a patient comment pop-up. Press OK, then press this step again."
+                return "!Nothing typed: Kroll shows a patient comment pop-up. Press OK, then press this step again."
             if kroll_driver.profile_open():
-                return "Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
+                return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
         t.hotkey("shift", "f3")                   # the patient's Rx history
@@ -473,18 +473,18 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             t.press("y")                          # copy this Rx
             return "Drug found in the patient's history and copied with Y. Check it in Kroll."
         if n is not None and n > 1:
-            return f"{n} Rxs for this drug in the history. Select the right one and press Y (Enter if it is not there)."
+            return f"!{n} Rxs for this drug in the history. Select the right one and press Y (Enter if it is not there)."
         if n == 0:
             return "This drug is not in the patient's history. Use the next step (New drug)."
-        return ("History opened and searched. If the drug is listed select it and press Y; "
+        return ("!History opened and searched. If the drug is listed select it and press Y; "
                 "if not, use the next step (New drug).")
     if step in ("doctor", "drug"):
         try:
             import kroll_driver
             if kroll_driver.comment_dialog_open():
-                return "Nothing typed: Kroll shows a patient comment pop-up. Read it, press OK in Kroll, then press this step again."
+                return "!Nothing typed: Kroll shows a patient comment pop-up. Read it, press OK in Kroll, then press this step again."
             if kroll_driver.profile_open():
-                return ("Nothing typed: Kroll is showing the patient profile (address fields). Close it without saving "
+                return ("!Nothing typed: Kroll is showing the patient profile (address fields). Close it without saving "
                         "(Cancel / Esc), get back to the Rx Dropoff form, then press this step again.")
         except Exception:  # noqa: BLE001 - reading the screen is optional
             pass
@@ -500,15 +500,15 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         except Exception:  # noqa: BLE001
             n = None
         if n is not None and n > 1:
-            return (f"Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
+            return (f"!Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
                     "Pick the right one (the fuller name and address) and press Enter.")
         if n == 0:
-            return "Kroll found no doctor with this licence. Search for the doctor yourself."
+            return "!Kroll found no doctor with this licence. Search for the doctor yourself."
         if n == 1 and not SETTINGS.dry_run:
             t.press("enter")                      # one doctor listed: Enter again to pick it and go on to the next step
             time.sleep(0.8)
             return "Doctor set from the licence number. Check the doctor name in Kroll."
-        return "Doctor searched from the licence number. Press Enter on the doctor in Kroll to pick it, then go on."
+        return "!Doctor searched from the licence number. Press Enter on the doctor in Kroll to pick it, then go on."
     if step == "drug":
         t.press("f5")
         t.paste(data["drug_name"])
@@ -786,6 +786,8 @@ def autofill():
         return jsonify({"status": "error", "message": f"Autofill failed: {exc}"}), 500
     finally:
         _drop(lk)
+    if message.startswith("!"):                  # a step that needs a person: report it as not done so "Do it" stops here
+        return jsonify({"status": "error", "message": message[1:]}), 409
     if SETTINGS.dry_run:
         message = f"[DRY RUN] {message} (no keys were sent)"
     return jsonify({"status": "success", "message": message, "target_system": target})
