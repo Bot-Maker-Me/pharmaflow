@@ -201,6 +201,38 @@ def comment_dialog_open() -> bool:
     return False
 
 
+def read_and_close_comment() -> Optional[str]:
+    """Read the text of Kroll's 'Important Patient Comment' pop-up, press its OK, and return the text (None if it is not up or
+    could not be closed). The note stays in the patient's Comments panel in Kroll; the caller shows the text to staff."""
+    try:
+        for w in kroll_windows():
+            if "important patient comment" not in (w.window_text() or "").lower():
+                continue
+            parts: List[str] = []
+            ok_btn = None
+            for c in _walk(w):
+                try:
+                    txt = (c.window_text() or "").strip()
+                except Exception:  # noqa: BLE001
+                    continue
+                if not txt or txt.lower() in ("important patient comment", "topic", "minimize", "maximize", "close", "restore"):
+                    continue
+                if txt.lower() == "ok" and ok_btn is None:
+                    ok_btn = c
+                    continue
+                if txt not in parts:
+                    parts.append(txt)
+            if ok_btn is None:
+                return None
+            note = " - ".join(parts)
+            ok_btn.click_input()
+            time.sleep(0.6)
+            return note or "(empty comment)"
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def profile_open() -> bool:
     """True when Kroll shows the patient PROFILE (Modify button + Birthdate field): typing the doctor or drug there lands in
     the address fields. Reads the screen only; False when unsure."""

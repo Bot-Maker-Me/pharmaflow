@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.12"
+VERSION = "1.5.13"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -425,14 +425,16 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             time.sleep(1.2)
         # Enter on the one listed patient opens the patient PROFILE; the history is the "All Rxs" button on its right.
         shown = False
+        patient_notes: list = []
         try:
             import kroll_driver
-            waited = 0.0
-            while not SETTINGS.dry_run and kroll_driver.comment_dialog_open() and waited < 20:
-                time.sleep(1.0)                   # staff read the Important Patient Comment and press OK
-                waited += 1.0
+            if kroll_driver.comment_dialog_open() and not SETTINGS.dry_run:
+                note = kroll_driver.read_and_close_comment()   # staff see the text below and in Kroll's Comments panel
+                if note:
+                    patient_notes.append(note)
+                time.sleep(0.5)
             if kroll_driver.comment_dialog_open():
-                return ("Kroll shows an Important Patient Comment. Read it, press OK in Kroll, "
+                return ("Kroll shows an Important Patient Comment that could not be closed. Read it, press OK in Kroll, "
                         "then press this step again.")
             if kroll_driver.profile_open():
                 shown = kroll_driver.click_text("All Rxs")
@@ -442,8 +444,9 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             pass
         if not shown:
             t.hotkey("shift", "f3")               # fallback: All Rxs shortcut
+        note_txt = (" PATIENT NOTE IN KROLL (read it before filling): " + " | ".join(patient_notes)) if patient_notes else ""
         return ("Patient opened and history shown. Check the name and date of birth in Kroll, "
-                "find the drug and press Y (or Enter if it is not there).")
+                "find the drug and press Y (or Enter if it is not there)." + note_txt)
     if step in ("doctor", "drug"):
         try:
             import kroll_driver
