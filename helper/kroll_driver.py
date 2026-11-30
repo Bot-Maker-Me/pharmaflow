@@ -107,6 +107,37 @@ def _walk(ctrl: Any, depth: int = 0):
         yield from _walk(k, depth + 1)
 
 
+def count_from_texts(texts: List[str]) -> Optional[int]:
+    """Number of patients in Kroll's search result from the texts on screen: '0' ... 'No Records Found' / '1' ... 'Record Found'."""
+    for i, t in enumerate(texts):
+        low = (t or "").strip().lower()
+        m = re.match(r"^(\d+)\s+records?\s+found$", low)
+        if m:
+            return int(m.group(1))
+        if low.startswith("no record"):
+            return 0
+        if re.match(r"^records?\s+found$", low):
+            for prev in reversed(texts[max(0, i - 4):i]):
+                if re.fullmatch(r"\d+", (prev or "").strip()):
+                    return int(prev.strip())
+    return None
+
+
+def patient_hits() -> Optional[int]:
+    """How many patients Kroll's search list shows right now (None = could not read it). Reads the screen only."""
+    try:
+        texts: List[str] = []
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    texts.append(c.window_text())
+                except Exception:  # noqa: BLE001
+                    texts.append("")
+        return count_from_texts(texts)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def find(auto_id: str = "", class_name: str = "") -> Optional[Any]:
     """First control with this id / class in any Kroll window, or None (plain tree walk: the same way the probe saw them)."""
     for w in kroll_windows():

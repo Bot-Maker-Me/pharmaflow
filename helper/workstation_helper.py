@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -357,11 +357,25 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
     if step == "patient":
         t.press("f3")
         t.paste(data["patient_lookup"])
-        t.press("enter")
+        t.press("enter")                          # runs the search; the matching patients are listed
         if not SETTINGS.dry_run:
-            time.sleep(1.2)                       # let Kroll load the patient
+            time.sleep(1.2)
+        hits = None
+        try:
+            import kroll_driver
+            hits = kroll_driver.patient_hits()
+        except Exception:  # noqa: BLE001 - reading the screen is optional
+            pass
+        if hits == 0:
+            return "Kroll found no patient with this name. Search for the patient yourself (or insert a new one)."
+        if hits is not None and hits > 1:
+            return (f"Kroll lists {hits} patients with this name. Pick the right one (check the date of birth), "
+                    "then press Enter on it.")
+        t.press("enter")                          # one patient listed: open it (a second Enter is needed, the list stays otherwise)
+        if not SETTINGS.dry_run:
+            time.sleep(1.2)
         t.hotkey("shift", "f3")                   # All Rxs (patient history)
-        return ("Patient searched and history opened. Check the name and date of birth in Kroll, "
+        return ("Patient opened and history shown. Check the name and date of birth in Kroll, "
                 "find the drug and press Y (or Enter if it is not there).")
     if step == "doctor":
         t.press("f7")
