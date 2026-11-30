@@ -33,14 +33,16 @@ export function patientLookup(patient: Script["patient"]): string {
   if (card) return card;
   const name = (patient.full_name ?? "").replace(/\s+/g, " ").trim();
   if (!name) return "";
+  // Kroll's search is a prefix search on the first name: "Cindy Marlene" finds nobody when Kroll has "Cindy". Use the first given name only.
+  const firstOnly = (given: string) => given.trim().split(" ")[0] ?? "";
   if (name.includes(",")) {
     const [last, ...rest] = name.split(",");
-    return `${last.trim()}, ${rest.join(" ").trim()}`.replace(/,\s*$/, "");
+    return `${last.trim()}, ${firstOnly(rest.join(" "))}`.replace(/,\s*$/, "");
   }
   const parts = name.split(" ");
   if (parts.length === 1) return parts[0];
   const last = parts[parts.length - 1];
-  return `${last}, ${parts.slice(0, -1).join(" ")}`;
+  return `${last}, ${parts[0]}`;
 }
 
 export function buildHelperPayload(script: Script, medIndex: number, pmsId: PmsId): HelperPayload {

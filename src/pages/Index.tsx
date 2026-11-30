@@ -360,8 +360,8 @@ export default function Intake() {
     rows.filter((f) => f.is_prescription !== false).forEach((fax) => {
       if (!firstSeen.current.has(fax.mail_id)) firstSeen.current.set(fax.mail_id, now);
       if (scripts.some((s) => s.faxMailId === fax.mail_id)) return;
-      // Wait up to 90 s for the agent to look the patient up in Kroll by date of birth (then the name is right from the start).
-      if (!fax.kroll_patient && now - (firstSeen.current.get(fax.mail_id) ?? now) < 90000) return;
+      // Wait up to 90 s for the agent's Kroll lookups (patient by date of birth, DIN, doctor) so the review screen starts complete.
+      if ((!fax.kroll_patient || !fax.kroll_enrich) && now - (firstSeen.current.get(fax.mail_id) ?? now) < 90000) return;
       scriptFor(fax, true);
     });
   }, [rows, scripts, scriptFor, tab, dropStaleFaxScripts, updatePatient, updatePrescriber, updateMedication, updateScript]);
