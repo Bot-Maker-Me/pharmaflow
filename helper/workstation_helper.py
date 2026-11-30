@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.11"
+VERSION = "1.5.12"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -694,6 +694,9 @@ def kroll_open_fax():
         res = kroll_driver.open_fax_as_prescription(row, log=lambda t: log.info("open-fax: %s", t))
         if not res["ok"]:
             return jsonify({"status": "error", "message": f"{res['step']}: {res['error']}"}), 409
+        if m.get("tie"):
+            return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. {m['tie']} faxes from this sender arrived in the same minute: "
+                                                       "check that the fax shown in Kroll is for this patient."})
         return jsonify({"status": "ok", "message": "Rx Dropoff Form is open"})
     except ImportError:
         return jsonify({"status": "error", "message": "Automatic opening needs: pip install pywinauto psutil (run Install-Client-PC.bat again)"}), 503

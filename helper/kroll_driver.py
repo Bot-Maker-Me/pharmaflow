@@ -73,7 +73,14 @@ def match_row(rows: List[Dict[str, str]], received_label: str, from_label: str) 
         return {"ok": False, "error": "no matching fax in Kroll's list"}
     hits.sort(key=lambda h: h[0])
     if len(hits) > 1 and abs(hits[0][0] - hits[1][0]) < 20:
-        return {"ok": False, "error": f"{len(hits)} faxes look the same - needs a person"}
+        # Kroll's list drops the seconds, so its minute is the fax time cut down to the minute: prefer that row.
+        floor = want.replace(second=0, microsecond=0)
+        exact = [h for h in hits if parse_kroll_dt(h[1].get("date", "")) == floor]
+        if len(exact) == 1:
+            return {"ok": True, "row": exact[0][1]}
+        # Still several rows from the same sender in the same minute (two pages / the same fax sent twice): open the
+        # first and tell staff to check the patient on the fax image.
+        return {"ok": True, "row": (exact or hits)[0][1], "tie": len(exact or hits)}
     return {"ok": True, "row": hits[0][1]}
 
 
