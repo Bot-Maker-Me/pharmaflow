@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.3"
+VERSION = "1.5.4"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -374,9 +374,17 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         t.press("enter")                          # one patient listed: open it (a second Enter is needed, the list stays otherwise)
         if not SETTINGS.dry_run:
             time.sleep(1.2)
-        t.hotkey("shift", "f3")                   # All Rxs (patient history)
-        return ("Patient opened and history shown. Check the name and date of birth in Kroll, "
+        # No Shift+F3 here: in Kroll it opens the patient PROFILE (address fields), not the history.
+        return ("Patient opened. Check the name and date of birth in Kroll, "
                 "find the drug and press Y (or Enter if it is not there).")
+    if step in ("doctor", "drug"):
+        try:
+            import kroll_driver
+            if kroll_driver.profile_open():
+                return ("Nothing typed: Kroll is showing the patient profile (address fields). Close it without saving "
+                        "(Cancel / Esc), get back to the Rx Dropoff form, then press this step again.")
+        except Exception:  # noqa: BLE001 - reading the screen is optional
+            pass
     if step == "doctor":
         t.press("f7")
         t.paste(data["prescriber_license"])

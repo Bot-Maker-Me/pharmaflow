@@ -138,6 +138,22 @@ def patient_hits() -> Optional[int]:
         return None
 
 
+def profile_open() -> bool:
+    """True when Kroll shows the patient PROFILE (Modify button + Birthdate field): typing the doctor or drug there lands in
+    the address fields. Reads the screen only; False when unsure."""
+    try:
+        texts: List[str] = []
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    texts.append((c.window_text() or "").strip().lower())
+                except Exception:  # noqa: BLE001
+                    pass
+        return "modify" in texts and any(t.startswith("birthdate") for t in texts)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def find(auto_id: str = "", class_name: str = "") -> Optional[Any]:
     """First control with this id / class in any Kroll window, or None (plain tree walk: the same way the probe saw them)."""
     for w in kroll_windows():
