@@ -30,7 +30,7 @@ interface FaxRow {
   is_prescription?: boolean;
   kroll_patient?: { status: "exact" | "corrected" | "ambiguous" | "none"; first: string; last: string; score: number; n_dob: number; dob_swapped: boolean; dob?: string; matched_by?: "dob" | "name" | "address" | "name+address"; tie_broken?: boolean; candidates?: Array<{ first: string; last: string; score: number }> } | null;
   kroll_enrich?: {
-    doctor?: { status: "found" | "by_name" | "by_address" | "several" | "none"; first: string; last: string; licence: string; name_ok: boolean | null };
+    doctor?: { status: "found" | "by_name" | "by_address" | "several" | "none"; first: string; last: string; licence: string; name_ok: boolean | null; choices?: Array<{ first: string; last: string; licence: string; score: number }> };
     meds?: Array<{ drug: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }>; splits?: Array<{ dose: string; pairs: Array<{ n: number; parts: Array<{ strength: string; din: string; name: string }> }> }> }; last_rx: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null; din_fill: string }>;
     drug?: { candidates: Array<{ din: string; name: string; uses: number; in_history: boolean }>; pick: string | null; reason: string; replaces?: string; sigs?: Array<{ sig: string; n: number }>; splits?: Array<{ dose: string; pairs: Array<{ n: number; parts: Array<{ strength: string; din: string; name: string }> }> }> };
     last_rx?: { din: string; sig: string; qty: number | null; refills: number | null; filled: string } | null;
@@ -265,7 +265,7 @@ export default function Intake() {
           ...(fillDin ? [`DIN ${fillDin} taken from Kroll (${en?.drug?.reason})${faxDin ? `; replaces ${faxDin} read from the fax, which is not a Kroll product` : ""} - check it is the product you want`] : []),
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),
           ...(dr?.status === "by_name" && dr.licence && s?.prescriber?.license_number && dr.licence.replace(/\W/g, "") !== s.prescriber.license_number.replace(/\W/g, "") ? [`Kroll has licence ${dr.licence} for Dr ${dr.first} ${dr.last}; the fax says ${s.prescriber.license_number} - check which is right`] : []),
-          ...(dr?.status === "several" ? [`Several doctors in Kroll match "${s?.prescriber?.name}" and the licence is missing - pick the doctor in Kroll`] : []),
+          ...(dr?.status === "several" ? [`Several doctors in Kroll match "${s?.prescriber?.name}" and the licence is missing${dr.choices?.length ? ` - Kroll has: ${dr.choices.map((c) => `Dr ${c.first} ${c.last}${c.licence ? ` (licence ${c.licence})` : " (no licence on file)"}`).join("; ")}` : ""} - pick the right doctor in Kroll`] : []),
           ...(m?.strength && !cleanStrength(m.strength) ? [`Strength on the fax reads "${m.strength}" - that is a dosing schedule, not the strength of one ${/capsule/i.test(m.drug_name || "") ? "capsule" : "tablet"}. Work out the dosing from the Kroll strengths listed and check the sig`] : []),
           ...((): string[] => {
             if (Number(m?.quantity) > 0) return [];

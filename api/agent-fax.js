@@ -330,7 +330,8 @@ async function handleKrollEnrich(body, res, cfg) {
   const clean = {
     meds: (Array.isArray(e.meds) ? e.meds : []).slice(0, 12).map((m) => ({ drug: cleanDrug(m?.drug), last_rx: cleanLast(m?.last_rx), din_fill: m?.din_fill ? str(m.din_fill, 12) : "" })),
     doctor: { status: ["found", "by_name", "by_address", "several", "none"].includes(d.status) ? d.status : "none", first: str(d.first, 40), last: str(d.last, 40),
-              licence: str(d.licence, 20), name_ok: d.name_ok === true ? true : d.name_ok === false ? false : null },
+              licence: str(d.licence, 20), name_ok: d.name_ok === true ? true : d.name_ok === false ? false : null,
+              choices: (Array.isArray(d.choices) ? d.choices : []).slice(0, 5).map((c) => ({ first: str(c.first, 40), last: str(c.last, 40), licence: str(c.licence, 20), score: Number(c.score) || 0 })) },
     drug: cleanDrug(e.drug),
     last_rx: e.last_rx ? { din: str(e.last_rx.din, 12), sig: str(e.last_rx.sig, 300), qty: e.last_rx.qty ?? null, refills: e.last_rx.refills ?? null, filled: str(e.last_rx.filled, 10) } : null,
     fills: { ...(e.fills?.licence ? { licence: str(e.fills.licence, 20) } : {}), ...(e.fills?.din ? { din: str(e.fills.din, 12) } : {}), ...(e.fills?.doctor_name ? { doctor_name: str(e.fills.doctor_name, 80) } : {}) },

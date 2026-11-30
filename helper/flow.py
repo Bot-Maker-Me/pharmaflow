@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.17"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.18"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3618,6 +3618,51 @@ def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dic
                             ids, how, by_addr = [scored_d[0][1]], "address", True
                         elif scored_d[0][0] >= 0.5 and (len(scored_d) == 1 or scored_d[0][0] - scored_d[1][0] >= 0.15):
                             ids, how, by_addr = [scored_d[0][1]], "address", True
+            # Still several doctors: score each one by how well Kroll's phone / fax / postal code / street fits the fax,
+            # take a clear winner, accept doctors that are the same person entered twice (same licence), else list them.
+            doc_choices: List[Dict[str, Any]] = []
+            if len(ids) > 1 and s.get("doc_table"):
+                try:
+                    def _lic_of(did: Any) -> str:
+                        if s.get("lic_table") and s.get("lic_num"):
+                            cur.execute(f"SELECT TOP 1 {s['lic_num']} FROM {s['lic_table']} WITH (NOLOCK) WHERE {s['lic_doc_id']} = ?", (did,))
+                            r_ = cur.fetchone()
+                            if r_ and str(r_[0] or "").strip():
+                                return str(r_[0]).strip()
+                        if lic_cols:
+                            cur.execute(f"SELECT TOP 1 {', '.join('[' + c + ']' for c in lic_cols)} FROM {s['doc_table']} WITH (NOLOCK) WHERE {s['doc_id']} = ?", (did,))
+                            r_ = cur.fetchone()
+                            return next((str(v).strip() for v in (r_ or ()) if v and str(v).strip()), "")
+                        return ""
+                    fax_street = re.sub(r"[^a-z0-9 ]", "", fax_addr.split(",")[0].lower()).split()
+                    scored: List[Tuple[int, Any, str, str, str]] = []
+                    for did in ids[:8]:
+                        cur.execute(f"SELECT TOP 1 {s['doc_first']}, {s['doc_last']} FROM {s['doc_table']} WITH (NOLOCK) WHERE {s['doc_id']} = ?", (did,))
+                        rn = cur.fetchone()
+                        score = 0
+                        if dc:
+                            cols = [c_ for c_ in (dc["phone"], dc["fax"], dc["postal"], dc["address"]) if c_]
+                            if cols:
+                                cur.execute(f"SELECT TOP 5 {', '.join('[' + c_ + ']' for c_ in cols)} FROM {dc['table']} WITH (NOLOCK) WHERE [{dc['doc_id']}] = ?", (did,))
+                                for row_ in cur.fetchall():
+                                    vals = dict(zip(cols, row_))
+                                    kp_ = {_phone10(vals.get(dc["phone"])), _phone10(vals.get(dc["fax"]))} - {""}
+                                    score += 3 * len(kp_ & set(fax_phones))
+                                    if _postal(fax_addr) and _postal(vals.get(dc["postal"])) == _postal(fax_addr):
+                                        score += 2
+                                    k_addr = re.sub(r"[^a-z0-9 ]", "", str(vals.get(dc["address"]) or "").lower())
+                                    if fax_street and k_addr and all(t_ in k_addr.split() for t_ in fax_street[:2]):
+                                        score += 2
+                        scored.append((score, did, str(rn[0] or "").strip().title() if rn else "", str(rn[1] or "").strip().title() if rn else "", _lic_of(did)))
+                    scored.sort(key=lambda x_: -x_[0])
+                    doc_choices = [{"first": x_[2], "last": x_[3], "licence": x_[4], "score": x_[0]} for x_ in scored[:5]]
+                    lics = {x_[4] for x_ in scored if x_[4]}
+                    if scored[0][0] >= 2 and scored[0][0] > scored[1][0]:
+                        ids, how, by_addr = [scored[0][1]], "name", True          # one doctor clearly fits the clinic's contact details
+                    elif len(lics) == 1 and all(x_[4] for x_ in scored):
+                        ids, how, by_addr = [scored[0][1]], "name", True          # the same doctor entered twice: one licence
+                except Exception as exc_:  # noqa: BLE001
+                    logging.getLogger("pharmflow").debug("doctor scoring skipped: %s", exc_)
             if len(ids) >= 1 and s.get("doc_table"):
                 cur.execute(f"SELECT TOP 1 {s['doc_first']}, {s['doc_last']} FROM {s['doc_table']} WITH (NOLOCK) WHERE {s['doc_id']} = ?", (ids[0],))
                 r = cur.fetchone()
@@ -3638,6 +3683,8 @@ def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dic
                 status = "found" if how == "licence" else ("by_address" if (how == "address" or by_addr) and len(ids) == 1 else ("by_name" if len(ids) == 1 else "several"))
                 out["doctor"] = {"status": status, "doc_id": ids[0] if len(ids) == 1 or how == "licence" else None,
                                  "first": dfirst, "last": dlast, "licence": kroll_lic, "name_ok": name_ok}
+                if status == "several" and doc_choices:
+                    out["doctor"]["choices"] = doc_choices
                 if how in ("name", "address") and len(ids) == 1 and kroll_lic and not lic:
                     out["fills"]["licence"] = kroll_lic
                 if status == "by_address" and dlast and _name_key(fax_last) != _name_key(dlast):     # the name on the fax is wrong: Kroll's is right
