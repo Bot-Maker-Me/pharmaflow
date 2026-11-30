@@ -198,6 +198,45 @@ def _dpi_aware() -> None:
         pass
 
 
+def header_from_texts(texts: List[str]) -> Optional[Dict[str, str]]:
+    """The 'Fax From: <desc>' / 'Received on: <date>' header Kroll shows above the preview of the SELECTED fax."""
+    out: Dict[str, str] = {}
+    for i, t in enumerate(texts):
+        low = (t or "").strip().lower().rstrip(":")
+        for key, label in (("desc", "fax from"), ("date", "received on")):
+            if low == label:
+                nxt = next((x.strip() for x in texts[i + 1:i + 4] if (x or "").strip()), "")
+                out[key] = nxt
+            elif low.startswith(label + ":") and len(low) > len(label) + 1:
+                out[key] = (t or "").split(":", 1)[1].strip()
+    return out if out.get("desc") and out.get("date") else None
+
+
+def selected_header() -> Optional[Dict[str, str]]:
+    try:
+        texts: List[str] = []
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    texts.append(c.window_text())
+                except Exception:  # noqa: BLE001
+                    texts.append("")
+        return header_from_texts(texts)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def header_is(row: Dict[str, Any]) -> bool:
+    """Does the preview header show THIS fax (same phone number text and the same minute)? Read from Kroll itself, no pixel colours."""
+    h = selected_header()
+    if not h:
+        return False
+    a, b = parse_kroll_dt(h["date"]), parse_kroll_dt(row.get("date", ""))
+    same_time = bool(a and b and abs((a - b).total_seconds()) <= 60)
+    same_who = re.sub(r"\s+", "", h["desc"]) == re.sub(r"\s+", "", row.get("desc", "")) or bool(set(digits(h["desc"])) & set(digits(row.get("desc", ""))))
+    return same_time and same_who
+
+
 def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
     """Indexes of list rows drawn with Kroll's blue selection colour (read from the screen, so it is what a person sees)."""
     try:
@@ -236,7 +275,7 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
             log("the fax is no longer in the list")
             return False
         marked = highlighted_rows(rows)
-        if marked == [idx]:
+        if marked == [idx] or header_is(rows[idx]):
             log(f"fax selected (row {idx + 1} of {len(rows)})")
             return True
         if attempt == 0 or not marked:
@@ -252,6 +291,9 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
             log(f"walking {delta:+d} row(s) with the arrow keys (row {marked[0] + 1} was highlighted)")
             send_keys(("{DOWN}" if delta > 0 else "{UP}") * abs(delta))
         time.sleep(0.7)
+        if header_is(rows[idx]):
+            log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed by the preview header")
+            return True
     return False
 
 
