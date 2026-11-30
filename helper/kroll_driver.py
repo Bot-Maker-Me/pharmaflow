@@ -52,20 +52,29 @@ def digits(text: str) -> List[str]:
 
 
 def match_row(rows: List[Dict[str, str]], received_label: str, from_label: str) -> Dict[str, Any]:
-    """Pick the list row for one fax: same minute AND a shared phone number. Exactly one match or no match."""
+    """Pick the list row for one fax: a shared phone number and a close time. The list shows no seconds and its time can
+    be a minute or two off the database time, so a row with the same phone number may differ by up to 3 minutes; a row
+    matched on time alone (unknown sender) must be within a minute. The closest row wins; a tie needs a person."""
     want = parse_kroll_dt(received_label)
     nums = set(digits(from_label))
     hits = []
     for r in rows:
         got = parse_kroll_dt(r.get("date", ""))
-        if not (want and got) or abs((got - want).total_seconds()) > 60:
+        if not (want and got):
             continue
-        if nums and not (nums & set(digits(r.get("desc", "")))) and "unknown" not in (r.get("desc", "").lower()):
-            continue
-        hits.append(r)
-    if len(hits) == 1:
-        return {"ok": True, "row": hits[0]}
-    return {"ok": False, "error": "no matching fax in Kroll's list" if not hits else f"{len(hits)} faxes look the same - needs a person"}
+        gap = abs((got - want).total_seconds())
+        same_phone = bool(nums and nums & set(digits(r.get("desc", ""))))
+        unknown = "unknown" in r.get("desc", "").lower()
+        if same_phone and gap <= 180:
+            hits.append((gap, r))
+        elif (not nums or unknown) and gap <= 60:
+            hits.append((gap, r))
+    if not hits:
+        return {"ok": False, "error": "no matching fax in Kroll's list"}
+    hits.sort(key=lambda h: h[0])
+    if len(hits) > 1 and abs(hits[0][0] - hits[1][0]) < 20:
+        return {"ok": False, "error": f"{len(hits)} faxes look the same - needs a person"}
+    return {"ok": True, "row": hits[0][1]}
 
 
 # ---------- Kroll screen access ----------

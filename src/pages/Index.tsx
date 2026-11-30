@@ -92,7 +92,7 @@ function Counter({ label, cleared, received }: { label: string; cleared: number 
 }
 
 export default function Intake() {
-  const { settings, scripts, createManualScript, helperStatus, updatePatient, updatePrescriber, updateMedication, updateScript } = useAppStore();
+  const { settings, scripts, createManualScript, helperStatus, updatePatient, updatePrescriber, updateMedication, updateScript, dropStaleFaxScripts } = useAppStore();
   const navigate = useNavigate();
   const [tab, setTab] = React.useState<Tab>("new");
   const [rows, setRows] = React.useState<FaxRow[]>([]);
@@ -105,6 +105,7 @@ export default function Intake() {
   const [fresh, setFresh] = React.useState<Set<number>>(new Set());
   const knownNew = React.useRef<Set<number> | null>(null);
   const firstSeen = React.useRef<Map<number, number>>(new Map());
+  const waitingIds = React.useRef<Set<number> | null>(null);
 
   const base = settings.apiBaseUrl.replace(/\/$/, "");
   const headers = React.useMemo(
@@ -140,6 +141,7 @@ export default function Intake() {
         setNewCount(w.total ?? w.rows.length);
         setTodayCount(w.today_count ?? null);
       } else if (tab === "new") newRows = data.rows;
+      if (newRows && (day === "all" || tab !== "new" || waiting?.ok)) waitingIds.current = new Set(newRows.map((f) => f.mail_id));
       if (newRows) {
         // A fax that was not in the list before = a new fax arrived: flash it, beep and tell the user.
         const known = knownNew.current;
@@ -297,6 +299,7 @@ export default function Intake() {
   // New faxes become reviewable scripts by themselves, so "Next" in the review screen walks through the whole list.
   React.useEffect(() => {
     if (tab !== "new") return;
+    if (waitingIds.current) dropStaleFaxScripts(waitingIds.current);   // faxes handled in Kroll leave the review screen too
     const now = Date.now();
     // A review screen made before the Kroll lookup finished still has the fax's name: replace it, unless staff edited it.
     rows.forEach((fax) => {
@@ -361,7 +364,7 @@ export default function Intake() {
       if (!fax.kroll_patient && now - (firstSeen.current.get(fax.mail_id) ?? now) < 90000) return;
       scriptFor(fax, true);
     });
-  }, [rows, scripts, scriptFor, tab, updatePatient, updatePrescriber, updateMedication, updateScript]);
+  }, [rows, scripts, scriptFor, tab, dropStaleFaxScripts, updatePatient, updatePrescriber, updateMedication, updateScript]);
 
   async function dismiss(fax: FaxRow) {
     if (!window.confirm("Remove this fax from the list? Use this when it is not a prescription.")) return;

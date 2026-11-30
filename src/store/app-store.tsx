@@ -98,6 +98,8 @@ interface AppStoreValue {
   updatePatient: (scriptId: string, patch: Partial<Patient>) => void;
   updatePrescriber: (scriptId: string, patch: Partial<Prescriber>) => void;
   updateScript: (scriptId: string, patch: Partial<Script>) => void;
+  /** Remove review screens of faxes that are no longer waiting (processed in Kroll). Only pending ones; pushed ones stay. */
+  dropStaleFaxScripts: (waitingMailIds: Set<number>) => void;
   updateMedication: (scriptId: string, medId: string, patch: Partial<Medication>) => void;
   addMedication: (scriptId: string) => void;
   removeMedication: (scriptId: string, medId: string) => void;
@@ -346,6 +348,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const updateScript = React.useCallback((scriptId: string, patch: Partial<Script>) => {
     setScripts((prev) => prev.map((s) => (s.id === scriptId ? { ...s, ...patch } : s)));
+  }, []);
+
+  const dropStaleFaxScripts = React.useCallback((waiting: Set<number>) => {
+    setScripts((prev) => {
+      const keep = prev.filter((s) => !(s.faxMailId && s.status === "pending" && !waiting.has(s.faxMailId)));
+      return keep.length === prev.length ? prev : keep;
+    });
   }, []);
 
   const updatePatient = React.useCallback((scriptId: string, patch: Partial<Patient>) => {
@@ -726,6 +735,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     updatePatient,
     updatePrescriber,
     updateScript,
+    dropStaleFaxScripts,
     updateMedication,
     addMedication,
     removeMedication,
