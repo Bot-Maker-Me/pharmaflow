@@ -386,15 +386,32 @@ def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
     return hits
 
 
+def _uia_select(ctrl: Any) -> bool:
+    """Select a list row through UI Automation (no mouse coordinates, so screen scaling cannot send the click to another row)."""
+    for fn in (lambda: ctrl.iface_selection_item.Select(), lambda: ctrl.select()):
+        try:
+            fn()
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def select_row(row: Dict[str, Any], log=print) -> bool:
-    """Make `row` the selected fax and PROVE it from the screen. Click first; if another row is highlighted, walk
-    there with the arrow keys; give up (False) if it still is not the one."""
+    """Make `row` the selected fax and PROVE it from the header Kroll shows for the selected fax (pixel colour only as a
+    fallback when the header cannot be read). Order: select through UI Automation, then click the row itself, then walk
+    with the arrow keys from whichever row is highlighted."""
     from pywinauto.keyboard import send_keys
 
     def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return a["date"] == b["date"] and a["desc"] == b["desc"]
 
-    for attempt in range(3):
+    def confirmed(rows: List[Dict[str, Any]], i: int) -> bool:
+        if selected_header():
+            return header_is(rows[i])                 # Kroll's own header decides when it can be read
+        return highlighted_rows(rows) == [i]
+
+    for attempt in range(4):
         rows = read_fax_rows()
         order = sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)   # top-to-bottom as shown
         rows = [rows[i] for i in order]
@@ -402,25 +419,44 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         if idx is None:
             log("the fax is no longer in the list")
             return False
-        marked = highlighted_rows(rows)
-        if marked == [idx] or header_is(rows[idx]):
+        if attempt > 0 and confirmed(rows, idx):
             log(f"fax selected (row {idx + 1} of {len(rows)})")
             return True
-        if attempt == 0 or not marked:
+        try:
+            _focus_main()
+        except Exception:  # noqa: BLE001
+            pass
+        if attempt == 0:
+            if _uia_select(rows[idx]["ctrl"]):
+                log(f"row {idx + 1} of {len(rows)}: selected through UI Automation")
+            else:
+                attempt_click = True
+                try:
+                    rc = rows[idx]["ctrl"].rectangle()
+                    rows[idx]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
+                    log(f"row {idx + 1} of {len(rows)}: clicked")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"click failed: {str(exc)[:60]}")
+        elif attempt == 1:
             try:
-                _focus_main()
                 rc = rows[idx]["ctrl"].rectangle()
-                from pywinauto import mouse
-                mouse.click(button="left", coords=(rc.left + 40, (rc.top + rc.bottom) // 2))
+                rows[idx]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
+                log(f"row {idx + 1} of {len(rows)}: clicked")
             except Exception as exc:  # noqa: BLE001
                 log(f"click failed: {str(exc)[:60]}")
         else:
-            delta = idx - marked[0]
-            log(f"walking {delta:+d} row(s) with the arrow keys (row {marked[0] + 1} was highlighted)")
-            send_keys(("{DOWN}" if delta > 0 else "{UP}") * abs(delta))
+            marked = highlighted_rows(rows)
+            if marked:
+                delta = idx - marked[0]
+                log(f"walking {delta:+d} row(s) with the arrow keys (row {marked[0] + 1} was highlighted)")
+                if delta:
+                    send_keys(("{DOWN}" if delta > 0 else "{UP}") * abs(delta))
+            else:
+                log("no highlighted row found; walking from the top")
+                send_keys("{HOME}" + "{DOWN}" * idx)
         time.sleep(0.7)
-        if header_is(rows[idx]):
-            log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed by the preview header")
+        if confirmed(rows, idx):
+            log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed")
             return True
     return False
 

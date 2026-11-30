@@ -10,7 +10,7 @@ import { effectiveDinStatus } from "@/services/dpd";
  * One payload is produced per medication, because a legacy PMS treats each drug
  * on a prescription as its own entry.
  */
-export type KrollStep = "patient" | "doctor" | "drug" | "sig" | "qty";
+export type KrollStep = "patient" | "doctor" | "history" | "drug" | "sig" | "qty";
 
 export interface HelperPayload {
   target_system: string;
@@ -81,6 +81,12 @@ export function drugSearchTerm(med: Script["medications"][number] | undefined): 
   if (!med) return "";
   const din = (med.din ?? "").replace(/\D/g, "");
   if (din.length === 8 && effectiveDinStatus(med).inKroll) return din;
+  return drugNameTerm(med);
+}
+
+/** The bare drug name (no strength, form or brackets): what to type when searching the patient's history (Shift+F3). */
+export function drugNameTerm(med: Script["medications"][number] | undefined): string {
+  if (!med) return "";
   const strip = (t: string) =>
     t
       .replace(/\d+(\.\d+)?\s*(mg|mcg|ug|g|ml|iu|units?|%)(\s*\/\s*\d+(\.\d+)?\s*(mg|mcg|g|ml))?/gi, " ")
@@ -103,6 +109,7 @@ export function buildStepPayload(
   step: KrollStep,
 ): HelperPayload {
   const base = buildHelperPayload(script, medIndex, pmsId);
+  if (step === "history") base.data = { ...base.data, drug_name: drugNameTerm(script.medications[medIndex]) || base.data.drug_name };
   if (step === "drug") base.data = { ...base.data, drug_name: drugSearchTerm(script.medications[medIndex]) || base.data.drug_name };
   return { ...base, step };
 }

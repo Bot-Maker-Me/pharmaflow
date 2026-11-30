@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { drugSearchTerm, patientLookup, type KrollStep } from "@/lib/payload";
+import { drugNameTerm, drugSearchTerm, patientLookup, type KrollStep } from "@/lib/payload";
 import { toPmsSig } from "@/lib/sig";
 import type { Script } from "@/lib/types";
 import { useAppStore } from "@/store/app-store";
@@ -27,7 +27,7 @@ const STEPS: StepDef[] = [
   {
     id: "patient",
     title: "1. Find the patient",
-    hint: "Types the name in Patient Search and opens All Rxs. Check the name and date of birth in Kroll. Find the drug and press Y, or Enter if it is not there.",
+    hint: "Types the name in Patient Search and opens the patient. Presses OK on any patient comment pop-up (the note is shown here), then Enter. Check the name and date of birth in Kroll.",
     value: (s) => patientLookup(s.patient),
   },
   {
@@ -37,20 +37,26 @@ const STEPS: StepDef[] = [
     value: (s) => s.prescriber.license_number,
   },
   {
+    id: "history",
+    title: "3. Find the drug in the patient's history",
+    hint: "Shift+F3, types the drug name, and if the patient has taken it, copies it with Y. If it is not there, use the next step.",
+    value: (s) => drugNameTerm(s.medications[0]),
+  },
+  {
     id: "drug",
-    title: "3. New drug (only if it was not in the history)",
+    title: "4. New drug (only if it was not in the history)",
     hint: "Opens the drug search with the DIN (if it is a Kroll product) and picks the pack size that fits the quantity; with just a drug name every strength is listed and you pick the product in Kroll.",
     value: (s) => drugSearchTerm(s.medications[0]) || [s.medications[0]?.drug_name, s.medications[0]?.strength].filter(Boolean).join(" "),
   },
   {
     id: "sig",
-    title: "4. Sig",
+    title: "5. Sig",
     hint: "First click the Sig box in Kroll, then press this. It pastes the sig into that box.",
     value: (s) => toPmsSig(s.medications[0]?.sig ?? "", { drug: s.medications[0]?.drug_name }),
   },
   {
     id: "qty",
-    title: "5. Quantity",
+    title: "6. Quantity",
     hint: "First click the Disp Qty box in Kroll, then press this. It types the quantity into that box.",
     value: (s) => String(s.medications[0]?.quantity ?? ""),
   },

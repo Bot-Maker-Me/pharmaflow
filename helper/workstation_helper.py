@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.13"
+VERSION = "1.5.14"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -373,6 +373,7 @@ class Typist:
 KROLL_STEPS = {
     "patient": ("patient_lookup",),
     "doctor": ("prescriber_license",),
+    "history": ("drug_name",),
     "drug": ("drug_name",),
     "sig": ("sig_text",),
     "qty": ("quantity",),
@@ -420,33 +421,63 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         if hits is not None and hits > 1:
             return (f"Kroll lists {hits} patients with this name. Pick the right one (check the date of birth), "
                     "then press Enter on it.")
-        t.press("enter")                          # one patient listed: open it (a second Enter is needed, the list stays otherwise)
+        t.press("enter")                          # one patient listed: open it (the patient profile shows)
         if not SETTINGS.dry_run:
             time.sleep(1.2)
-        # Enter on the one listed patient opens the patient PROFILE; the history is the "All Rxs" button on its right.
-        shown = False
-        patient_notes: list = []
+        notes: list = []
         try:
             import kroll_driver
-            if kroll_driver.comment_dialog_open() and not SETTINGS.dry_run:
-                note = kroll_driver.read_and_close_comment()   # staff see the text below and in Kroll's Comments panel
-                if note:
-                    patient_notes.append(note)
-                time.sleep(0.5)
+            if not SETTINGS.dry_run:
+                # Important Patient Comment pop-ups: press OK on each (staff read the text in the step message and in Kroll).
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if kroll_driver.comment_dialog_open():
+                        note = kroll_driver.read_and_close_comment()
+                        if note is None:
+                            return ("Kroll shows an Important Patient Comment that could not be closed. Read it, press OK "
+                                    "(and OK on any other), press Enter, then press the next step.")
+                        notes.append(note)
+                        deadline = time.monotonic() + 2.0      # another pop-up may follow
+                    else:
+                        time.sleep(0.4)
+                if kroll_driver.profile_open():
+                    t.press("enter")              # leave the patient profile for the Rx Dropoff form, as staff do
+                    time.sleep(0.8)
+        except Exception:  # noqa: BLE001 - reading the screen is optional
+            pass
+        note_txt = (" PATIENT NOTE IN KROLL (read it before filling): " + " | ".join(notes)) if notes else ""
+        return ("Patient opened. Check the name and date of birth in Kroll." + note_txt)
+    if step == "history":
+        try:
+            import kroll_driver
             if kroll_driver.comment_dialog_open():
-                return ("Kroll shows an Important Patient Comment that could not be closed. Read it, press OK in Kroll, "
-                        "then press this step again.")
+                return "Nothing typed: Kroll shows a patient comment pop-up. Press OK, then press this step again."
             if kroll_driver.profile_open():
-                shown = kroll_driver.click_text("All Rxs")
-                if not SETTINGS.dry_run:
-                    time.sleep(1.0)
+                return "Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
-        if not shown:
-            t.hotkey("shift", "f3")               # fallback: All Rxs shortcut
-        note_txt = (" PATIENT NOTE IN KROLL (read it before filling): " + " | ".join(patient_notes)) if patient_notes else ""
-        return ("Patient opened and history shown. Check the name and date of birth in Kroll, "
-                "find the drug and press Y (or Enter if it is not there)." + note_txt)
+        t.hotkey("shift", "f3")                   # the patient's Rx history
+        if not SETTINGS.dry_run:
+            time.sleep(1.2)
+        t.paste(data["drug_name"])
+        t.press("enter")
+        if not SETTINGS.dry_run:
+            time.sleep(1.2)
+        n = None
+        try:
+            import kroll_driver
+            n = kroll_driver.patient_hits()
+        except Exception:  # noqa: BLE001
+            pass
+        if n == 1:
+            t.press("y")                          # copy this Rx
+            return "Drug found in the patient's history and copied with Y. Check it in Kroll."
+        if n is not None and n > 1:
+            return f"{n} Rxs for this drug in the history. Select the right one and press Y (Enter if it is not there)."
+        if n == 0:
+            return "This drug is not in the patient's history. Use the next step (New drug)."
+        return ("History opened and searched. If the drug is listed select it and press Y; "
+                "if not, use the next step (New drug).")
     if step in ("doctor", "drug"):
         try:
             import kroll_driver
