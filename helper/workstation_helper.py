@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.9"
+VERSION = "1.5.10"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -458,6 +458,18 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         t.press("f7")
         t.paste(data["prescriber_license"])
         t.press("enter")
+        if not SETTINGS.dry_run:
+            time.sleep(1.0)
+        try:
+            import kroll_driver
+            n = kroll_driver.patient_hits()        # same "N Records Found" counter on the doctor list
+        except Exception:  # noqa: BLE001
+            n = None
+        if n is not None and n > 1:
+            return (f"Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
+                    "Pick the right one (the fuller name and address) and press Enter.")
+        if n == 0:
+            return "Kroll found no doctor with this licence. Search for the doctor yourself."
         return "Doctor set from the licence number. Check the doctor name in Kroll."
     if step == "drug":
         t.press("f5")
