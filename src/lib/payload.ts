@@ -30,10 +30,10 @@ export interface HelperPayload {
  * otherwise "Last, First" from the printed name (faxes often have no health card).
  */
 export function patientLookup(patient: Script["patient"]): string {
-  const card = (patient.health_card_num ?? "").trim();
-  if (card) return card;
+  // Name first: Kroll reads a 10-digit number typed in Patient Search as a PHONE number ("Searching By Phone Number"),
+  // so a health card number finds nobody. The card is only a last resort when the fax has no name.
   const name = (patient.full_name ?? "").replace(/\s+/g, " ").trim();
-  if (!name) return "";
+  if (!name) return (patient.health_card_num ?? "").trim();
   // Kroll's search is a prefix search on the first name: "Cindy Marlene" finds nobody when Kroll has "Cindy". Use the first given name only.
   const firstOnly = (given: string) => given.trim().split(" ")[0] ?? "";
   if (name.includes(",")) {
