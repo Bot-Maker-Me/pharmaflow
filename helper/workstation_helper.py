@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.7"
+VERSION = "1.5.8"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -402,7 +402,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         try:
             import kroll_driver
             waited = 0.0
-            while not SETTINGS.dry_run and kroll_driver.comment_dialog_open() and waited < 90:
+            while not SETTINGS.dry_run and kroll_driver.comment_dialog_open() and waited < 20:
                 time.sleep(1.0)                   # staff read the Important Patient Comment and press OK
                 waited += 1.0
             if kroll_driver.comment_dialog_open():
