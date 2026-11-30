@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.16"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.17"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -2528,6 +2528,7 @@ class PharmFlowAgent:
         self._last_recheck = -RECHECK_EVERY_SEC
         self._last_inbound = -INBOUND_FAX_EVERY_SEC
         self._fax_retry: Dict[int, float] = {}
+        self._fax_giveups: Dict[int, int] = {}
         self._last_fax_learn = -FAX_LEARN_EVERY_SEC
         self._running = True
         self.log.info(
@@ -2713,7 +2714,9 @@ class PharmFlowAgent:
                 self.log.warning("Inbound fax Mail=%s read failed (%s) - try %d of %d", mid, err, tries, INBOUND_FAX_MAX_TRIES)
                 if tries >= INBOUND_FAX_MAX_TRIES:
                     self.store.fax_mark_done(mid)
-                    self._fax_retry[mid] = time.monotonic() + 900      # give up for now, look again in 15 minutes
+                    self._fax_giveups[mid] = self._fax_giveups.get(mid, 0) + 1
+                    # give up for now, look again in 15 minutes - but only 3 rounds, so a fax that keeps failing cannot burn credit
+                    self._fax_retry[mid] = time.monotonic() + (900 if self._fax_giveups[mid] < 3 else 10 ** 9)
 
     def _learn_from_pushed_faxes(self) -> None:
         """After staff push a fax to Kroll they may still change the sig there. Find the finished Rx, compare, and let

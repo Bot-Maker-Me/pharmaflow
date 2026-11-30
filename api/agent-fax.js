@@ -200,7 +200,7 @@ async function listUnresolved(req, res, cfg) {
   const storeId = String(q.get("store_id") || "default").slice(0, 64);
   const n = Math.min(20, Math.max(1, Number(q.get("unresolved")) || 10));
   if (!cfg) return send(res, 200, { ok: true, items: [] });
-  await rereadOne(cfg, storeId);
+  // rereadOne(cfg, storeId) is switched off: re-reading old faxes cost credit; new faxes already carry address/phone/fax.
   const params = new URLSearchParams({
     store_id: `eq.${storeId}`, is_prescription: "eq.true", status: "eq.new", kroll_enrich: "is.null",
     select: "mail_id,ocr", order: "mail_id.desc", limit: String(n),
@@ -395,6 +395,15 @@ export default async function handler(req, res) {
   if (!image) return send(res, 400, { error: "page_images[0] required" });
   const storeId = String(body.store_id || "default").slice(0, 64);
 
+  // Never pay twice for the same fax: a fax the cloud already holds is not read again.
+  {
+    const cfg0 = supabaseConfig();
+    if (cfg0) {
+      const ex = await fetch(`${cfg0.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=eq.${mailId}&select=mail_id,is_prescription,doc_type&limit=1`, { headers: sbHeaders(cfg0.key) }).catch(() => null);
+      const row0 = ex?.ok ? (await ex.json())[0] : null;
+      if (row0) return send(res, 200, { ok: true, stored: true, already: true, mail_id: mailId, doc_type: row0.doc_type, is_prescription: row0.is_prescription });
+    }
+  }
   const { result, error } = await readFax(image);
   if (error) {
     console.error(`[agent-fax] OCR failed for mail ${mailId}: ${String(error).slice(0, 300)}`);

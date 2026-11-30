@@ -30,7 +30,7 @@ Class/function/CLI/endpoint/route lists are in the auto-generated map at the bot
 ## Cloud side (details)
 - `api/sync-queue.js` agent -> cloud (header `x-api-key` = env `AGENT_API_KEY`): rows, heartbeat, shadow_result.
 - `api/agent-rx.js` fax OCR (Anthropic) merged with SQL fields; applies learned sig mappings (hit_count >= 2).
-- `api/agent-fax.js` inbound faxes: agent reads Kroll Inbound Docs (dbo.Mail MessageType 19 + MailAttachment -> MailAttachmentContent, read-only), cloud OCR classifies prescription vs other, stored in `inbound_faxes`.
+- `api/agent-fax.js` inbound faxes (a fax already stored is never read again; re-reading old faxes is switched off to save Anthropic credit): agent reads Kroll Inbound Docs (dbo.Mail MessageType 19 + MailAttachment -> MailAttachmentContent, read-only), cloud OCR classifies prescription vs other, stored in `inbound_faxes`.
 - `api/live.js` data for the Live page (header `x-access-token` = `APP_ACCESS_TOKEN` or `EXTRACT_ACCESS_TOKEN`).
 - `api/learn.js`, `server/learning.js` cloud-side learning. Tests: `pnpm test`.
 - Tables: agent_sync_queue, inbound_faxes, extraction_feedback, learned_mappings (see `supabase/migrations`).
