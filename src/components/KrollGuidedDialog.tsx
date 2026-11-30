@@ -27,7 +27,7 @@ const STEPS: StepDef[] = [
   {
     id: "patient",
     title: "1. Find the patient",
-    hint: "Types the name in Patient Search and opens the patient. Check the name and date of birth in Kroll. Find the drug and press Y, or Enter if it is not there.",
+    hint: "Types the name in Patient Search and opens All Rxs. Check the name and date of birth in Kroll. Find the drug and press Y, or Enter if it is not there.",
     value: (s) => patientLookup(s.patient),
   },
   {

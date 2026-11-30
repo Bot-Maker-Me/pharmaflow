@@ -154,6 +154,23 @@ def profile_open() -> bool:
         return False
 
 
+def click_text(label: str) -> bool:
+    """Click the first Kroll control whose text is exactly `label` (e.g. the 'All Rxs' button). False when not found."""
+    try:
+        want = label.strip().lower()
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    if (c.window_text() or "").strip().lower() == want and c.is_visible():
+                        c.click_input()
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def find(auto_id: str = "", class_name: str = "") -> Optional[Any]:
     """First control with this id / class in any Kroll window, or None (plain tree walk: the same way the probe saw them)."""
     for w in kroll_windows():
