@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { patientLookup, type KrollStep } from "@/lib/payload";
+import { drugSearchTerm, patientLookup, type KrollStep } from "@/lib/payload";
 import { toPmsSig } from "@/lib/sig";
 import type { Script } from "@/lib/types";
 import { useAppStore } from "@/store/app-store";
@@ -39,8 +39,8 @@ const STEPS: StepDef[] = [
   {
     id: "drug",
     title: "3. New drug (only if it was not in the history)",
-    hint: "Opens the drug search with the drug name from the fax. Pick the product in Kroll.",
-    value: (s) => [s.medications[0]?.drug_name, s.medications[0]?.strength].filter(Boolean).join(" "),
+    hint: "Opens the drug search with the DIN (if it is a Kroll product) or just the drug name, so every strength is listed. Pick the product in Kroll.",
+    value: (s) => drugSearchTerm(s.medications[0]) || [s.medications[0]?.drug_name, s.medications[0]?.strength].filter(Boolean).join(" "),
   },
   {
     id: "sig",

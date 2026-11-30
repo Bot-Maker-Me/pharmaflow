@@ -1,6 +1,7 @@
 import type { PmsId, Script } from "@/lib/types";
 import { getPmsProfile } from "./pms";
 import { toPmsSig } from "./sig";
+import { effectiveDinStatus } from "@/services/dpd";
 
 /**
  * Keystroke payload contract sent to the local helper on
@@ -72,6 +73,28 @@ export function payloadForMedication(
   return buildHelperPayload(script, medIndex, pmsId).data;
 }
 
+/**
+ * What to type into Kroll's drug search (F5). Kroll searches Brand(Generic) names, so "irbesartan 300 mg" finds nothing:
+ * a DIN that is a Kroll product is exact, otherwise the bare drug name (no strength, form or brackets) lists every product to pick from.
+ */
+export function drugSearchTerm(med: Script["medications"][number] | undefined): string {
+  if (!med) return "";
+  const din = (med.din ?? "").replace(/\D/g, "");
+  if (din.length === 8 && effectiveDinStatus(med).inKroll) return din;
+  const strip = (t: string) =>
+    t
+      .replace(/\d+(\.\d+)?\s*(mg|mcg|ug|g|ml|iu|units?|%)(\s*\/\s*\d+(\.\d+)?\s*(mg|mcg|g|ml))?/gi, " ")
+      .replace(/\b(tablets?|tabs?|capsules?|caps?|caplets?|solution|suspension|syrup|cream|ointment|gel|patch|inhaler|spray|drops|injection|er|xr|sr|cr|ir|hfa)\b/gi, " ")
+      .replace(/[^A-Za-z0-9 \-']/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const raw = (med.drug_name ?? "").trim();
+  const head = strip(raw.split("(")[0]);                       // brand (or the only name) before any bracket
+  if (head) return head;
+  const inner = raw.match(/\(([^)]*)\)/);                      // "(salbutamol sulfate)" when nothing is left before it
+  return inner ? strip(inner[1]) : strip(raw);
+}
+
 /** One small Kroll step (guided entry): the helper types just this field. */
 export function buildStepPayload(
   script: Script,
@@ -79,5 +102,7 @@ export function buildStepPayload(
   pmsId: PmsId,
   step: KrollStep,
 ): HelperPayload {
-  return { ...buildHelperPayload(script, medIndex, pmsId), step };
+  const base = buildHelperPayload(script, medIndex, pmsId);
+  if (step === "drug") base.data = { ...base.data, drug_name: drugSearchTerm(script.medications[medIndex]) || base.data.drug_name };
+  return { ...base, step };
 }
