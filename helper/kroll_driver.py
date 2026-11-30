@@ -123,6 +123,47 @@ def count_from_texts(texts: List[str]) -> Optional[int]:
     return None
 
 
+_STRENGTH_RE = re.compile(r"^[\d.,/ ]+\s*(mg|mcg|ug|g|ml|iu|units?|%)\b", re.I)
+
+
+def pack_sizes_from_texts(texts: List[str]) -> List[int]:
+    """Pack sizes of the drug rows Kroll lists, top to bottom: a whole number followed by a strength cell ('30', '10mg')."""
+    out: List[int] = []
+    for i in range(len(texts) - 1):
+        a, b = (texts[i] or "").strip(), (texts[i + 1] or "").strip()
+        if re.fullmatch(r"\d{1,5}", a) and _STRENGTH_RE.match(b):
+            out.append(int(a))
+    return out
+
+
+def drug_rows() -> Optional[List[int]]:
+    """Pack size of each row in Kroll's drug list right now (None = could not read the screen)."""
+    try:
+        texts: List[str] = []
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    texts.append(c.window_text())
+                except Exception:  # noqa: BLE001
+                    texts.append("")
+        return pack_sizes_from_texts(texts)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pick_pack(packs: List[int], qty: float) -> Optional[int]:
+    """Index of the row whose pack size fits the quantity: exact pack first, else the largest pack that divides it evenly."""
+    if not packs or qty <= 0:
+        return None
+    for i, p in enumerate(packs):
+        if p == qty:
+            return i
+    fits = [(p, i) for i, p in enumerate(packs) if p > 0 and qty % p == 0]
+    if fits:
+        return max(fits)[1] if len({p for p, _ in fits}) > 1 else fits[0][1]
+    return None
+
+
 def patient_hits() -> Optional[int]:
     """How many patients Kroll's search list shows right now (None = could not read it). Reads the screen only."""
     try:

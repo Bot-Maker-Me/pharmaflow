@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.10"
+VERSION = "1.5.11"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -475,6 +475,29 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         t.press("f5")
         t.paste(data["drug_name"])
         t.press("enter")
+        # A DIN search lists the same product once per pack size: pick the row that fits the quantity on the fax.
+        if re.fullmatch(r"\d{8}", str(data["drug_name"]).strip()) and not SETTINGS.dry_run:
+            try:
+                import kroll_driver
+                time.sleep(1.2)
+                n = kroll_driver.patient_hits()
+                packs = kroll_driver.drug_rows()
+                if n == 1:
+                    t.press("enter")
+                    return "Drug chosen from its DIN (only one product in Kroll). Check it in Kroll."
+                qty = float(data.get("quantity") or 0)
+                if n and packs and len(packs) == n:
+                    idx = kroll_driver.pick_pack(packs, qty)
+                    if idx is not None:
+                        for _ in range(idx):
+                            t.press("down")
+                        t.press("enter")
+                        return (f"Drug chosen from its DIN: pack size {packs[idx]} fits the quantity {data.get('quantity')}. "
+                                "Check it in Kroll.")
+                    return (f"Kroll lists {n} pack sizes ({', '.join(map(str, packs))}) and none fits the quantity "
+                            f"{data.get('quantity') or '?'}. Pick the pack in Kroll.")
+            except Exception:  # noqa: BLE001 - reading the screen is optional
+                pass
         return "Drug search opened. Pick the drug in Kroll."
     if step == "sig":
         t.paste(data["sig_text"])                 # into whichever Sig box you clicked in Kroll

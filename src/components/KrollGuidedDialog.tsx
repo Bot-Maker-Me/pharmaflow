@@ -39,7 +39,7 @@ const STEPS: StepDef[] = [
   {
     id: "drug",
     title: "3. New drug (only if it was not in the history)",
-    hint: "Opens the drug search with the DIN (if it is a Kroll product) or just the drug name, so every strength is listed. Pick the product in Kroll.",
+    hint: "Opens the drug search with the DIN (if it is a Kroll product) and picks the pack size that fits the quantity; with just a drug name every strength is listed and you pick the product in Kroll.",
     value: (s) => drugSearchTerm(s.medications[0]) || [s.medications[0]?.drug_name, s.medications[0]?.strength].filter(Boolean).join(" "),
   },
   {
