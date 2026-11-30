@@ -60,7 +60,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.5"
+VERSION = "1.5.6"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -378,6 +378,13 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         shown = False
         try:
             import kroll_driver
+            waited = 0.0
+            while not SETTINGS.dry_run and kroll_driver.comment_dialog_open() and waited < 90:
+                time.sleep(1.0)                   # staff read the Important Patient Comment and press OK
+                waited += 1.0
+            if kroll_driver.comment_dialog_open():
+                return ("Kroll shows an Important Patient Comment. Read it, press OK in Kroll, "
+                        "then press this step again.")
             if kroll_driver.profile_open():
                 shown = kroll_driver.click_text("All Rxs")
                 if not SETTINGS.dry_run:
@@ -391,6 +398,8 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
     if step in ("doctor", "drug"):
         try:
             import kroll_driver
+            if kroll_driver.comment_dialog_open():
+                return "Nothing typed: Kroll shows a patient comment pop-up. Read it, press OK in Kroll, then press this step again."
             if kroll_driver.profile_open():
                 return ("Nothing typed: Kroll is showing the patient profile (address fields). Close it without saving "
                         "(Cancel / Esc), get back to the Rx Dropoff form, then press this step again.")

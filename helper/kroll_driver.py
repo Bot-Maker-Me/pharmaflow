@@ -138,6 +138,21 @@ def patient_hits() -> Optional[int]:
         return None
 
 
+def comment_dialog_open() -> bool:
+    """True while Kroll's 'Important Patient Comment' pop-up is up. Staff must read it and press OK themselves
+    (it can say things like 'do not send any information to X'); the helper never closes it."""
+    try:
+        for w in kroll_windows():
+            try:
+                if "important patient comment" in (w.window_text() or "").lower():
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def profile_open() -> bool:
     """True when Kroll shows the patient PROFILE (Modify button + Birthdate field): typing the doctor or drug there lands in
     the address fields. Reads the screen only; False when unsure."""
