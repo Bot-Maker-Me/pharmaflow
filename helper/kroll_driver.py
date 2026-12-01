@@ -249,6 +249,25 @@ def profile_open() -> bool:
         return False
 
 
+def f_key_enabled(key: str) -> Optional[bool]:
+    """Is Kroll's toolbar button for this function key ('F7' = 'F7 - Doctor') clickable right now? On the patient PROFILE the
+    F3/F5/F7 buttons are greyed out, so a greyed F7 means 'the profile is still open, do not type the doctor here'.
+    None = the button could not be found or read."""
+    try:
+        key = key.upper()
+        for w in kroll_windows():
+            for c in _walk(w):
+                try:
+                    txt = (c.window_text() or "").strip().upper()
+                except Exception:  # noqa: BLE001
+                    continue
+                if txt.startswith(key + " -") or txt == key:
+                    return bool(c.is_enabled())
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def click_text(label: str) -> bool:
     """Click the first Kroll control whose text is exactly `label` (e.g. the 'All Rxs' button). False when not found."""
     try:
@@ -407,9 +426,9 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         return a["date"] == b["date"] and a["desc"] == b["desc"]
 
     def confirmed(rows: List[Dict[str, Any]], i: int) -> bool:
-        if selected_header():
-            return header_is(rows[i])                 # Kroll's own header decides when it can be read
-        return highlighted_rows(rows) == [i]
+        # The preview header can lag a moment behind the click, so it is proof when it matches but never a veto:
+        # the row drawn as selected is proof too.
+        return header_is(rows[i]) or highlighted_rows(rows) == [i]
 
     for attempt in range(4):
         rows = read_fax_rows()
@@ -454,10 +473,11 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
             else:
                 log("no highlighted row found; walking from the top")
                 send_keys("{HOME}" + "{DOWN}" * idx)
-        time.sleep(0.7)
-        if confirmed(rows, idx):
-            log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed")
-            return True
+        for _ in range(5):                                # give the preview up to 2.5 s to catch up
+            time.sleep(0.5)
+            if confirmed(rows, idx):
+                log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed")
+                return True
     return False
 
 
