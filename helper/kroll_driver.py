@@ -360,9 +360,13 @@ def header_from_texts(texts: List[str]) -> Optional[Dict[str, str]]:
 
 
 def selected_header() -> Optional[Dict[str, str]]:
+    """The preview header of the window that holds the fax list (only that window: other open Kroll windows, such as an
+    old Rx Dropoff form, can carry an old 'Fax From' header of their own)."""
     try:
+        grid = find(FAX_LIST_ID)
+        roots = [grid.top_level_parent()] if grid is not None else kroll_windows()
         texts: List[str] = []
-        for w in kroll_windows():
+        for w in roots:
             for c in _walk(w):
                 try:
                     texts.append(c.window_text())
@@ -416,7 +420,12 @@ def _uia_select(ctrl: Any) -> bool:
     return False
 
 
+LAST_SELECT_NOTE = ""
+
+
 def select_row(row: Dict[str, Any], log=print) -> bool:
+    global LAST_SELECT_NOTE
+    LAST_SELECT_NOTE = ""
     """Make `row` the fax Kroll has LOADED (the preview and its 'Fax From / Received on' header), because F2 processes the loaded
     document, not the row that merely has the cursor. A click can leave the cursor on the target while the preview still
     shows the old fax, so: click the target row, then nudge the selection with Up/Down so Kroll loads it exactly as it does
@@ -468,7 +477,7 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
     if len(rows) > 1:
         send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")
     if readable:
-        if loaded(rows, idx, 4.0):
+        if loaded(rows, idx, 8.0):
             log(f"fax loaded (row {idx + 1} of {len(rows)})")
             return True
         # Plan 2: from the top with the keyboard only.
@@ -479,13 +488,19 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         for _ in range(idx):
             send_keys("{DOWN}")
             time.sleep(0.15)
-        if loaded(rows, idx, 4.0):
+        if loaded(rows, idx, 8.0):
             log(f"fax loaded (row {idx + 1} of {len(rows)}) with the arrow keys")
             return True
+        h = selected_header()
+        LAST_SELECT_NOTE = (f" Wanted {row.get('date', '?')} {row.get('desc', '?')}; the preview header shows "
+                            f"{(h or {}).get('date', 'nothing readable')} {(h or {}).get('desc', '')}.")
         return False
     # The header cannot be read on this Kroll: the best proof left is the drawn highlight (weaker; staff still check the image).
     time.sleep(0.8)
-    return highlighted_rows(rows) == [idx]
+    ok = highlighted_rows(rows) == [idx]
+    if not ok:
+        LAST_SELECT_NOTE = " The preview header could not be read from Kroll and no single row looked selected."
+    return ok
 
 
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
@@ -498,7 +513,7 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
     _dpi_aware()
     log("1/5 selecting the fax in Inbound Docs")
     if not select_row(row, log):
-        return fail("select", "could not select the right fax (nothing was opened)")
+        return fail("select", "could not select the right fax (nothing was opened)." + LAST_SELECT_NOTE)
 
     log("2/5 pressing F2")
     send_keys("{F2}")
