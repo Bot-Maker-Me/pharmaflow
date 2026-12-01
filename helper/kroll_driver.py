@@ -15,7 +15,7 @@ import datetime as dt
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Tuple, Any, Dict, List, Optional
 
 FAX_LIST_ID = "Grid_dbgGrid"
 DEST_ID = "cmbDestination"
@@ -417,68 +417,75 @@ def _uia_select(ctrl: Any) -> bool:
 
 
 def select_row(row: Dict[str, Any], log=print) -> bool:
-    """Make `row` the selected fax and PROVE it from the header Kroll shows for the selected fax (pixel colour only as a
-    fallback when the header cannot be read). Order: select through UI Automation, then click the row itself, then walk
-    with the arrow keys from whichever row is highlighted."""
+    """Make `row` the fax Kroll has LOADED (the preview and its 'Fax From / Received on' header), because F2 processes the loaded
+    document, not the row that merely has the cursor. A click can leave the cursor on the target while the preview still
+    shows the old fax, so: click the target row, then nudge the selection with Up/Down so Kroll loads it exactly as it does
+    for a person using the keyboard, and only go on when the header shows THIS fax. The drawn highlight is never proof."""
     from pywinauto.keyboard import send_keys
 
     def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return a["date"] == b["date"] and a["desc"] == b["desc"]
 
-    def confirmed(rows: List[Dict[str, Any]], i: int) -> bool:
-        # The preview header can lag a moment behind the click, so it is proof when it matches but never a veto:
-        # the row drawn as selected is proof too.
-        return header_is(rows[i]) or highlighted_rows(rows) == [i]
-
-    for attempt in range(4):
+    def current() -> Optional[Tuple[List[Dict[str, Any]], int]]:
         rows = read_fax_rows()
-        order = sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)   # top-to-bottom as shown
-        rows = [rows[i] for i in order]
+        rows = [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]   # as shown
         idx = next((i for i, r in enumerate(rows) if same(r, row)), None)
-        if idx is None:
-            log("the fax is no longer in the list")
-            return False
-        if attempt > 0 and confirmed(rows, idx):
-            log(f"fax selected (row {idx + 1} of {len(rows)})")
-            return True
+        return (rows, idx) if idx is not None else None
+
+    def loaded(rows: List[Dict[str, Any]], i: int, wait: float) -> bool:
+        end = time.monotonic() + wait
+        while True:
+            if header_is(rows[i]):
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.4)
+
+    def click(rows: List[Dict[str, Any]], i: int) -> None:
         try:
             _focus_main()
         except Exception:  # noqa: BLE001
             pass
-        if attempt == 0:
-            if _uia_select(rows[idx]["ctrl"]):
-                log(f"row {idx + 1} of {len(rows)}: selected through UI Automation")
-            else:
-                attempt_click = True
-                try:
-                    rc = rows[idx]["ctrl"].rectangle()
-                    rows[idx]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
-                    log(f"row {idx + 1} of {len(rows)}: clicked")
-                except Exception as exc:  # noqa: BLE001
-                    log(f"click failed: {str(exc)[:60]}")
-        elif attempt == 1:
-            try:
-                rc = rows[idx]["ctrl"].rectangle()
-                rows[idx]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
-                log(f"row {idx + 1} of {len(rows)}: clicked")
-            except Exception as exc:  # noqa: BLE001
-                log(f"click failed: {str(exc)[:60]}")
-        else:
-            marked = highlighted_rows(rows)
-            if marked:
-                delta = idx - marked[0]
-                log(f"walking {delta:+d} row(s) with the arrow keys (row {marked[0] + 1} was highlighted)")
-                if delta:
-                    send_keys(("{DOWN}" if delta > 0 else "{UP}") * abs(delta))
-            else:
-                log("no highlighted row found; walking from the top")
-                send_keys("{HOME}" + "{DOWN}" * idx)
-        for _ in range(5):                                # give the preview up to 2.5 s to catch up
-            time.sleep(0.5)
-            if confirmed(rows, idx):
-                log(f"fax selected (row {idx + 1} of {len(rows)}), confirmed")
-                return True
-    return False
+        try:
+            rc = rows[i]["ctrl"].rectangle()
+            rows[i]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
+        except Exception as exc:  # noqa: BLE001
+            log(f"click failed: {str(exc)[:60]}")
+
+    state = current()
+    if state is None:
+        log("the fax is no longer in the list")
+        return False
+    rows, idx = state
+    readable = selected_header() is not None
+    if readable and header_is(rows[idx]):
+        log(f"fax already loaded (row {idx + 1} of {len(rows)})")
+        return True
+
+    # Plan 1: click the row, then Up/Down (Down/Up for the first row) so the preview reloads on the target row.
+    click(rows, idx)
+    time.sleep(0.5)
+    if len(rows) > 1:
+        send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")
+    if readable:
+        if loaded(rows, idx, 4.0):
+            log(f"fax loaded (row {idx + 1} of {len(rows)})")
+            return True
+        # Plan 2: from the top with the keyboard only.
+        log("preview did not follow the click; walking from the top with the arrow keys")
+        click(rows, idx)
+        send_keys("{HOME}")
+        time.sleep(0.4)
+        for _ in range(idx):
+            send_keys("{DOWN}")
+            time.sleep(0.15)
+        if loaded(rows, idx, 4.0):
+            log(f"fax loaded (row {idx + 1} of {len(rows)}) with the arrow keys")
+            return True
+        return False
+    # The header cannot be read on this Kroll: the best proof left is the drawn highlight (weaker; staff still check the image).
+    time.sleep(0.8)
+    return highlighted_rows(rows) == [idx]
 
 
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
