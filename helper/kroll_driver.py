@@ -201,7 +201,27 @@ def comment_dialog_open() -> bool:
     return False
 
 
-def read_and_close_comment() -> Optional[str]:
+def profile_screen() -> Optional[bool]:
+    """True when Kroll's PATIENT PROFILE is on screen: it has a bright lime-green OK button at the top right that the Rx Dropoff
+    form does not. Read from the screen picture because Kroll does not expose these controls to Windows (F7 greyed, Modify, labels
+    were all unreadable). None = could not look."""
+    try:
+        from PIL import ImageGrab
+        for w in kroll_windows():
+            if "dropoff" not in (w.window_text() or "").lower():
+                continue
+            r = w.rectangle()
+            box = (r.left + int(r.width() * 0.45), r.top + int(r.height() * 0.08), r.right - 10, r.top + int(r.height() * 0.24))
+            img = ImageGrab.grab(bbox=box, all_screens=True).convert("RGB")
+            img = img.resize((max(img.width // 2, 1), max(img.height // 2, 1)))
+            lime = sum(1 for (a, b, c) in img.getdata() if a < 70 and b > 215 and c < 70)
+            return lime > 120
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def read_and_close_comment(close: bool = True) -> Optional[str]:
     """Read the text of Kroll's 'Important Patient Comment' pop-up, press its OK, and return the text (None if it is not up or
     could not be closed). The note stays in the patient's Comments panel in Kroll; the caller shows the text to staff."""
     try:
@@ -225,11 +245,12 @@ def read_and_close_comment() -> Optional[str]:
             if ok_btn is None:
                 return None
             note = " - ".join(parts)
-            try:
-                ok_btn.invoke()                   # UI Automation press: no mouse position involved
-            except Exception:  # noqa: BLE001
-                ok_btn.click_input()
-            time.sleep(0.6)
+            if close:
+                try:
+                    ok_btn.invoke()               # UI Automation press: no mouse position involved
+                except Exception:  # noqa: BLE001
+                    ok_btn.click_input()
+                time.sleep(0.6)
             return note or "(empty comment)"
     except Exception:  # noqa: BLE001
         pass
@@ -426,102 +447,91 @@ def _uia_select(ctrl: Any) -> bool:
 LAST_SELECT_NOTE = ""
 
 
-def selected_indexes(rows: List[Dict[str, Any]]) -> Optional[List[int]]:
-    """Which list rows Kroll reports as selected through UI Automation (no screen pixels, no mouse). None = the rows do not say."""
-    out: List[int] = []
-    supported = False
-    for i, r in enumerate(rows):
-        try:
-            if r["ctrl"].iface_selection_item.CurrentIsSelected:
-                out.append(i)
-            supported = True
-        except Exception:  # noqa: BLE001
-            continue
-    return out if supported else None
+def thumb_diff(a: List[int], b: List[int]) -> float:
+    """Mean absolute difference (0-255) between two small grey thumbnails of the same size."""
+    if not a or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def preview_thumb(grid: Any) -> Optional[List[int]]:
+    """Small grey thumbnail of Kroll's fax preview (the area right of the list). Compared before/after a selection: if the
+    selection really changed the loaded fax, the picture changes. Reads the screen only."""
+    try:
+        from PIL import ImageGrab
+        g = grid.rectangle()
+        win = grid.top_level_parent().rectangle()
+        box = (g.right + 12, g.top + 8, win.right - 12, g.bottom - 8)
+        if box[2] - box[0] < 80 or box[3] - box[1] < 80:
+            return None
+        img = ImageGrab.grab(bbox=box, all_screens=True).convert("L").resize((64, 64))
+        return list(img.getdata())
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def select_row(row: Dict[str, Any], log=print) -> bool:
-    """Make `row` the fax Kroll has LOADED, because F2 processes the loaded document. No mouse at all (a click that lands in
-    the wrong place pressed 'Modify Rx'): select through UI Automation, else focus the list and walk with the keyboard
-    (Home, then Down). Proof, best first: Kroll's own selected flag on the rows, the preview header, then nothing."""
+    """Make `row` the fax Kroll has LOADED (F2 processes the loaded document, not the row that merely has the cursor).
+    Kroll does not expose its header or selection to Windows, so the proof is the picture: click the row (inside the list's own
+    rectangle only), nudge with Up/Down so the preview reloads, and go on only when the preview CHANGED to another fax. A row
+    that is already the only highlighted one (staff selected it) is accepted without clicking. Otherwise nothing is opened."""
     global LAST_SELECT_NOTE
     LAST_SELECT_NOTE = ""
+    from pywinauto import mouse
     from pywinauto.keyboard import send_keys
 
     def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return a["date"] == b["date"] and a["desc"] == b["desc"]
 
-    def current() -> Optional[Tuple[List[Dict[str, Any]], int]]:
-        rows = read_fax_rows()
-        rows = [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]   # as shown
-        idx = next((i for i, r in enumerate(rows) if same(r, row)), None)
-        return (rows, idx) if idx is not None else None
-
-    def verdict() -> Optional[bool]:
-        """True / False when Kroll tells us which fax is selected; None when nothing can be read."""
-        st = current()
-        if st is None:
-            return False
-        rows, i = st
-        if selected_header():
-            return header_is(rows[i])
-        sel = selected_indexes(rows)
-        if sel is not None:
-            return sel == [i]
-        return None
-
-    def settle(wait: float) -> Optional[bool]:
-        end = time.monotonic() + wait
-        v = verdict()
-        while v is False and time.monotonic() < end:
-            time.sleep(0.5)
-            v = verdict()
-        return v
-
-    state = current()
-    if state is None:
+    rows = read_fax_rows()
+    rows = [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]
+    idx = next((i for i, r in enumerate(rows) if same(r, row)), None)
+    if idx is None:
         log("the fax is no longer in the list")
         return False
-    rows, idx = state
-    if verdict() is True:
-        log(f"fax already selected (row {idx + 1} of {len(rows)})")
-        return True
-
+    grid = find(FAX_LIST_ID)
+    if grid is None:
+        LAST_SELECT_NOTE = " The fax list was not found."
+        return False
     try:
         _focus_main()
     except Exception:  # noqa: BLE001
         pass
+    time.sleep(0.3)
 
-    # 1) UI Automation selection
-    if _uia_select(rows[idx]["ctrl"]):
-        time.sleep(0.8)
-        if settle(4.0) is True:
-            log(f"row {idx + 1} of {len(rows)}: selected through UI Automation")
-            return True
+    marked = highlighted_rows(rows)
+    if marked == [idx]:
+        log(f"row {idx + 1} of {len(rows)} is already the selected one")
+        return True
 
-    # 2) keyboard: focus the list, Home, then Down to the row
-    try:
-        grid = find(FAX_LIST_ID)
-        if grid is not None:
-            grid.set_focus()
-    except Exception as exc:  # noqa: BLE001
-        log(f"could not focus the list: {str(exc)[:60]}")
-    time.sleep(0.4)
-    send_keys("{HOME}")
-    time.sleep(0.4)
-    for _ in range(idx):
-        send_keys("{DOWN}")
-        time.sleep(0.15)
-    v = settle(6.0)
-    if v is True:
-        log(f"row {idx + 1} of {len(rows)}: selected with the keyboard")
+    g, rc = grid.rectangle(), rows[idx]["ctrl"].rectangle()
+    if rc.top < g.top - 2 or rc.bottom > g.bottom + 2 or rc.height() < 6:
+        LAST_SELECT_NOTE = " The fax row is not fully visible in Kroll's list (scroll the list so it shows, or select the fax yourself)."
+        return False
+    x, y = rc.left + min(60, max(rc.width() // 4, 10)), (rc.top + rc.bottom) // 2
+    if not (g.left <= x <= g.right and g.top <= y <= g.bottom):
+        LAST_SELECT_NOTE = " The click position was outside Kroll's list, so nothing was clicked."
+        return False
+
+    before = preview_thumb(grid)
+    mouse.click(button="left", coords=(x, y))
+    time.sleep(0.9)
+    if len(rows) > 1:
+        send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")        # make Kroll load the fax under the cursor
+    end = time.monotonic() + 7.0
+    changed = False
+    while time.monotonic() < end:
+        time.sleep(0.5)
+        now = preview_thumb(grid)
+        if before is not None and now is not None and thumb_diff(before, now) > 3.0:
+            changed = True
+            break
+    if changed:
+        time.sleep(1.0)                                               # let the new picture finish drawing
+        log(f"row {idx + 1} of {len(rows)} clicked and the preview changed to it")
         return True
-    if v is None:
-        log(f"row {idx + 1} of {len(rows)}: selected with the keyboard (Kroll does not report the selection, not proven)")
-        return True
-    h = selected_header()
-    LAST_SELECT_NOTE = (f" Wanted {row.get('date', '?')} {row.get('desc', '?')}; Kroll shows "
-                        f"{(h or {}).get('date', 'nothing readable')} {(h or {}).get('desc', '')}.")
+    LAST_SELECT_NOTE = (" The preview did not change after selecting the fax, so Kroll may still be showing another fax. "
+                        "Click the fax you want in Kroll yourself, then press Do it again.")
     return False
 
 

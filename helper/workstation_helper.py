@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.20"
+VERSION = "1.5.21"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -440,31 +440,38 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             import kroll_driver
             if not SETTINGS.dry_run:
                 # Important Patient Comment pop-ups: press OK on each (staff read the text in the step message and in Kroll).
-                deadline = time.monotonic() + 3.0
+                deadline = time.monotonic() + 3.5
                 while time.monotonic() < deadline:
                     if kroll_driver.comment_dialog_open():
-                        note = kroll_driver.read_and_close_comment()
-                        if note is None:
-                            return ("!Kroll shows an Important Patient Comment that could not be closed. Read it, press OK "
-                                    "(and OK on any other), press Enter, then press the next step.")
-                        notes.append(note)
+                        note = kroll_driver.read_and_close_comment(close=False)
+                        if note:
+                            notes.append(note)
+                        t.press("enter")           # OK, exactly as staff do (the pop-up's OK button has the focus)
+                        time.sleep(0.7)
+                        if kroll_driver.comment_dialog_open():
+                            kroll_driver.read_and_close_comment()      # Enter did not close it: press its OK button instead
+                        if kroll_driver.comment_dialog_open():
+                            return ("!Kroll shows an Important Patient Comment that could not be closed. Press OK (and OK on any "
+                                    "other), press Enter, then press the next step.")
                         deadline = time.monotonic() + 2.0      # another pop-up may follow
                     else:
                         time.sleep(0.4)
                 t.press("enter")                  # leave the patient profile for the Rx Dropoff form, as staff do
-                time.sleep(1.0)
-                for _ in range(2):                # still on the profile (F7 greyed)? a second pop-up or Enter may be pending
-                    if kroll_driver.f_key_enabled("F7") is not False:
+                time.sleep(1.2)
+                for _ in range(3):                # still on the profile (its lime OK button is visible)? Enter again
+                    if kroll_driver.profile_screen() is not True:
                         break
                     if kroll_driver.comment_dialog_open():
-                        note = kroll_driver.read_and_close_comment()
-                        if note:
-                            notes.append(note)
+                        n2 = kroll_driver.read_and_close_comment(close=False)
+                        if n2:
+                            notes.append(n2)
+                        t.press("enter")
+                        time.sleep(0.7)
                     t.press("enter")
-                    time.sleep(1.0)
-                if kroll_driver.f_key_enabled("F7") is False:
-                    return ("!Kroll is still on the patient profile (the F7 Doctor button is greyed). Press Enter there "
-                            "(or OK on a pop-up), then press the doctor step.")
+                    time.sleep(1.2)
+                if kroll_driver.profile_screen() is True:
+                    return ("!Kroll is still on the patient profile. Press OK / Enter there, then press the doctor step. "
+                            "Nothing else was typed.")
         except Exception:  # noqa: BLE001 - reading the screen is optional
             pass
         note_txt = (" PATIENT NOTE IN KROLL (read it before filling): " + " | ".join(notes)) if notes else ""
@@ -474,7 +481,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             import kroll_driver
             if kroll_driver.comment_dialog_open():
                 return "!Nothing typed: Kroll shows a patient comment pop-up. Press OK, then press this step again."
-            if kroll_driver.profile_open():
+            if kroll_driver.profile_screen() is True or kroll_driver.profile_open():
                 return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
@@ -503,13 +510,15 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
     if step == "doctor":
         try:
             import kroll_driver
-            if kroll_driver.f_key_enabled("F7") is False:          # profile still open: typing here would change the address
+            for _ in range(2):                                        # profile still open: typing here would change the address
+                if kroll_driver.profile_screen() is not True:
+                    break
                 if kroll_driver.comment_dialog_open():
                     kroll_driver.read_and_close_comment()
                 t.press("enter")
-                time.sleep(1.0)
-                if kroll_driver.f_key_enabled("F7") is False:
-                    return "!Nothing typed: Kroll is still on the patient profile (F7 greyed). Press Enter there, then press this step again."
+                time.sleep(1.2)
+            if kroll_driver.profile_screen() is True:
+                return "!Nothing typed: Kroll is still on the patient profile. Press OK / Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
     if step in ("doctor", "drug"):
