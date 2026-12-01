@@ -51,6 +51,17 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+# Screen scaling: UI Automation reports physical pixels, so the whole process must be DPI-aware BEFORE pywinauto / pyautogui load.
+# Otherwise a mouse click meant for a row in Kroll's list lands at a scaled-down position (it hit the "Modify Rx" button).
+try:
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:  # noqa: BLE001
+        ctypes.windll.user32.SetProcessDPIAware()
+except Exception:  # noqa: BLE001 - not Windows / already set
+    pass
+
 from flask import Flask, jsonify, request
 
 try:
@@ -60,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.19"
+VERSION = "1.5.20"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")

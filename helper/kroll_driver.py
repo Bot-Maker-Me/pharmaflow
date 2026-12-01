@@ -225,7 +225,10 @@ def read_and_close_comment() -> Optional[str]:
             if ok_btn is None:
                 return None
             note = " - ".join(parts)
-            ok_btn.click_input()
+            try:
+                ok_btn.invoke()                   # UI Automation press: no mouse position involved
+            except Exception:  # noqa: BLE001
+                ok_btn.click_input()
             time.sleep(0.6)
             return note or "(empty comment)"
     except Exception:  # noqa: BLE001
@@ -423,13 +426,26 @@ def _uia_select(ctrl: Any) -> bool:
 LAST_SELECT_NOTE = ""
 
 
+def selected_indexes(rows: List[Dict[str, Any]]) -> Optional[List[int]]:
+    """Which list rows Kroll reports as selected through UI Automation (no screen pixels, no mouse). None = the rows do not say."""
+    out: List[int] = []
+    supported = False
+    for i, r in enumerate(rows):
+        try:
+            if r["ctrl"].iface_selection_item.CurrentIsSelected:
+                out.append(i)
+            supported = True
+        except Exception:  # noqa: BLE001
+            continue
+    return out if supported else None
+
+
 def select_row(row: Dict[str, Any], log=print) -> bool:
+    """Make `row` the fax Kroll has LOADED, because F2 processes the loaded document. No mouse at all (a click that lands in
+    the wrong place pressed 'Modify Rx'): select through UI Automation, else focus the list and walk with the keyboard
+    (Home, then Down). Proof, best first: Kroll's own selected flag on the rows, the preview header, then nothing."""
     global LAST_SELECT_NOTE
     LAST_SELECT_NOTE = ""
-    """Make `row` the fax Kroll has LOADED (the preview and its 'Fax From / Received on' header), because F2 processes the loaded
-    document, not the row that merely has the cursor. A click can leave the cursor on the target while the preview still
-    shows the old fax, so: click the target row, then nudge the selection with Up/Down so Kroll loads it exactly as it does
-    for a person using the keyboard, and only go on when the header shows THIS fax. The drawn highlight is never proof."""
     from pywinauto.keyboard import send_keys
 
     def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
@@ -441,66 +457,72 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         idx = next((i for i, r in enumerate(rows) if same(r, row)), None)
         return (rows, idx) if idx is not None else None
 
-    def loaded(rows: List[Dict[str, Any]], i: int, wait: float) -> bool:
-        end = time.monotonic() + wait
-        while True:
-            if header_is(rows[i]):
-                return True
-            if time.monotonic() >= end:
-                return False
-            time.sleep(0.4)
+    def verdict() -> Optional[bool]:
+        """True / False when Kroll tells us which fax is selected; None when nothing can be read."""
+        st = current()
+        if st is None:
+            return False
+        rows, i = st
+        if selected_header():
+            return header_is(rows[i])
+        sel = selected_indexes(rows)
+        if sel is not None:
+            return sel == [i]
+        return None
 
-    def click(rows: List[Dict[str, Any]], i: int) -> None:
-        try:
-            _focus_main()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            rc = rows[i]["ctrl"].rectangle()
-            rows[i]["ctrl"].click_input(coords=(40, max(rc.height() // 2, 1)))
-        except Exception as exc:  # noqa: BLE001
-            log(f"click failed: {str(exc)[:60]}")
+    def settle(wait: float) -> Optional[bool]:
+        end = time.monotonic() + wait
+        v = verdict()
+        while v is False and time.monotonic() < end:
+            time.sleep(0.5)
+            v = verdict()
+        return v
 
     state = current()
     if state is None:
         log("the fax is no longer in the list")
         return False
     rows, idx = state
-    readable = selected_header() is not None
-    if readable and header_is(rows[idx]):
-        log(f"fax already loaded (row {idx + 1} of {len(rows)})")
+    if verdict() is True:
+        log(f"fax already selected (row {idx + 1} of {len(rows)})")
         return True
 
-    # Plan 1: click the row, then Up/Down (Down/Up for the first row) so the preview reloads on the target row.
-    click(rows, idx)
-    time.sleep(0.5)
-    if len(rows) > 1:
-        send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")
-    if readable:
-        if loaded(rows, idx, 8.0):
-            log(f"fax loaded (row {idx + 1} of {len(rows)})")
+    try:
+        _focus_main()
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 1) UI Automation selection
+    if _uia_select(rows[idx]["ctrl"]):
+        time.sleep(0.8)
+        if settle(4.0) is True:
+            log(f"row {idx + 1} of {len(rows)}: selected through UI Automation")
             return True
-        # Plan 2: from the top with the keyboard only.
-        log("preview did not follow the click; walking from the top with the arrow keys")
-        click(rows, idx)
-        send_keys("{HOME}")
-        time.sleep(0.4)
-        for _ in range(idx):
-            send_keys("{DOWN}")
-            time.sleep(0.15)
-        if loaded(rows, idx, 8.0):
-            log(f"fax loaded (row {idx + 1} of {len(rows)}) with the arrow keys")
-            return True
-        h = selected_header()
-        LAST_SELECT_NOTE = (f" Wanted {row.get('date', '?')} {row.get('desc', '?')}; the preview header shows "
-                            f"{(h or {}).get('date', 'nothing readable')} {(h or {}).get('desc', '')}.")
-        return False
-    # The header cannot be read on this Kroll: the best proof left is the drawn highlight (weaker; staff still check the image).
-    time.sleep(0.8)
-    ok = highlighted_rows(rows) == [idx]
-    if not ok:
-        LAST_SELECT_NOTE = " The preview header could not be read from Kroll and no single row looked selected."
-    return ok
+
+    # 2) keyboard: focus the list, Home, then Down to the row
+    try:
+        grid = find(FAX_LIST_ID)
+        if grid is not None:
+            grid.set_focus()
+    except Exception as exc:  # noqa: BLE001
+        log(f"could not focus the list: {str(exc)[:60]}")
+    time.sleep(0.4)
+    send_keys("{HOME}")
+    time.sleep(0.4)
+    for _ in range(idx):
+        send_keys("{DOWN}")
+        time.sleep(0.15)
+    v = settle(6.0)
+    if v is True:
+        log(f"row {idx + 1} of {len(rows)}: selected with the keyboard")
+        return True
+    if v is None:
+        log(f"row {idx + 1} of {len(rows)}: selected with the keyboard (Kroll does not report the selection, not proven)")
+        return True
+    h = selected_header()
+    LAST_SELECT_NOTE = (f" Wanted {row.get('date', '?')} {row.get('desc', '?')}; Kroll shows "
+                        f"{(h or {}).get('date', 'nothing readable')} {(h or {}).get('desc', '')}.")
+    return False
 
 
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
@@ -560,7 +582,10 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
     try:
         btn.invoke()
     except Exception:  # noqa: BLE001
-        btn.click_input()
+        try:
+            btn.invoke()
+        except Exception:  # noqa: BLE001
+            btn.click_input()
 
     log("5/5 waiting for the Rx Dropoff Form")
     if wait_for(class_name=DROPOFF_CLASS, timeout=20) is None:
