@@ -39,7 +39,7 @@ const STEPS: StepDef[] = [
   {
     id: "history",
     title: "3. Find the drug in the patient's history",
-    hint: "Shift+F3, types the drug name, and if the patient has taken it, copies it with Y. If it is not there, use the next step.",
+    hint: "Ctrl+Shift+F3, types the drug name, and if the patient has taken it, copies it with Y. If it is not there, use the next step.",
     value: (s) => drugNameTerm(s.medications[0]),
   },
   {

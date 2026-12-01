@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.21"
+VERSION = "1.5.22"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -485,7 +485,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
-        t.hotkey("shift", "f3")                   # the patient's Rx history
+        t.hotkey("ctrl", "shift", "f3")            # search the patient's Rx history (staff shortcut)
         if not SETTINGS.dry_run:
             time.sleep(1.2)
         t.paste(data["drug_name"])
