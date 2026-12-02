@@ -18,6 +18,7 @@ interface FaxMed {
   sig?: string;
   din?: string;
   is_compound?: boolean;
+  generic_name?: string;
   dpd_check?: { din: string; status: "match" | "mismatch" | "not_found"; notes: string[] };
   sig_hint?: { to: string; hits: number };
   sig_learned?: { to: string; hits: number };
@@ -218,6 +219,7 @@ export default function Intake() {
         prescriber_name: fillDoc || s?.prescriber?.name || "",
         license_number: s?.prescriber?.license_number || fillLic,
         drug_name: m?.drug_name || "",
+        generic_name: m?.generic_name || "",
         din: fillDin || m?.din || "",
         extra_meds: (s?.medications ?? []).slice(1).map((mx, i) => {
           const em = en?.meds?.[i + 1];
@@ -225,6 +227,7 @@ export default function Intake() {
           const fillX = em?.din_fill && em.din_fill !== dinX ? em.din_fill : "";
           return {
             drug_name: mx?.drug_name || "",
+            generic_name: mx?.generic_name || "",
             din: fillX || mx?.din || "",
             strength: mx?.strength || "",
             quantity: Number(mx?.quantity) || 0,

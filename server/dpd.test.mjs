@@ -105,3 +105,10 @@ test("dinInfo reads the official product from DPD", async () => {
   assert.equal(info.marketed, true);
   assert.equal((await dinInfo("11111111", async () => ({ ok: true, json: async () => [] }))).found, false);
 });
+
+test("genericWord gives the search word of the generic name", async () => {
+  const { genericWord } = await import("./dpd.js");
+  assert.equal(genericWord(["rosuvastatin calcium"]), "rosuvastatin");
+  assert.equal(genericWord(["furosemide"]), "furosemide");
+  assert.equal(genericWord([]), "");
+});

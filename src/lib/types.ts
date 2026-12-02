@@ -43,6 +43,8 @@ export interface Medication {
   is_compound: boolean;
   confidence: number;
   din_status: DinStatus;
+  /** Generic name from Health Canada's DPD (brand "Lasix" -> "furosemide"): what Kroll's history / drug search types. */
+  generic_name?: string;
   /** DINs the pharmacy can choose from when the fax had none (Kroll drug table / Health Canada DPD). */
   din_candidates?: DinCandidate[];
   /** Where an auto-filled DIN came from: fax, kroll_drug_record, kroll_sql, dpd_unique_match, staff_selected. */

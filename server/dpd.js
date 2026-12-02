@@ -251,3 +251,9 @@ export function compareToDpd(med, info) {
   if (info.marketed === false) notes.push("Health Canada lists this product as no longer marketed");
   return { status: notes.length ? "mismatch" : "match", notes };
 }
+
+/** The search word for a drug's generic name: first ingredient, first real word ("rosuvastatin calcium" -> "rosuvastatin"). */
+export function genericWord(ingredientNames) {
+  const first = (Array.isArray(ingredientNames) ? ingredientNames : [ingredientNames]).map((x) => String(x || "").toLowerCase()).find(Boolean) || "";
+  return first.split(/[^a-z]+/).find((w) => w.length >= 4 && !NOISE.has(w)) || "";
+}

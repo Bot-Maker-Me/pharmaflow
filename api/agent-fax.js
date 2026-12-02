@@ -5,7 +5,7 @@
  * One Anthropic call decides "is this a prescription?" and extracts the fields; the result is stored in
  * inbound_faxes (one row per store + mail_id). Non-prescriptions (ads, reports) are stored as "other".
  */
-import { compareToDpd, dinInfo } from "../server/dpd.js";
+import { compareToDpd, dinInfo, findDinCandidates, genericWord } from "../server/dpd.js";
 import { extractJson, keyMatches, parseDataUrl, sbHeaders, supabaseConfig, uploadPrivateImage } from "../server/agent-common.js";
 import { applySigLearning, bumpMapping, inferMappings, insertFeedback } from "../server/learning.js";
 import { sigFixIsSafe } from "../server/sig-safe.js";
@@ -58,15 +58,27 @@ async function readFax(dataUrl) {
 async function attachDpdChecks(script) {
   const meds = Array.isArray(script?.medications) ? script.medications.slice(0, 4) : [];
   await Promise.all(meds.map(async (med) => {
+    if (med?.is_compound) return;
     const digits = String(med?.din || "").replace(/\D/g, "");
-    if (digits.length < 7 || digits.length > 8 || med?.is_compound) return;
-    const info = await Promise.race([dinInfo(digits), new Promise((r) => setTimeout(() => r(null), 9000))]).catch(() => null);
-    if (!info) return;                                   // DPD unreachable: say nothing rather than guess
-    const { status, notes } = compareToDpd(med, info);
-    med.dpd_check = {
-      din: info.din, status, notes,
-      official: info.found ? { brand: info.brand, ingredient: (info.ingredients || []).map((i) => i.name).join(" + "), strength: (info.ingredients || []).map((i) => `${i.strength} ${i.unit}`.trim()).join(" + "), form: info.form, marketed: info.marketed } : null,
-    };
+    const race = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), 9000))]).catch(() => null);
+    if (digits.length >= 7 && digits.length <= 8) {
+      const info = await race(dinInfo(digits));
+      if (!info) return;                                 // DPD unreachable: say nothing rather than guess
+      const { status, notes } = compareToDpd(med, info);
+      const generic = genericWord((info.ingredients || []).map((i) => i.name));
+      if (info.found && generic) med.generic_name = generic;
+      med.dpd_check = {
+        din: info.din, status, notes,
+        official: info.found ? { brand: info.brand, ingredient: (info.ingredients || []).map((i) => i.name).join(" + "), strength: (info.ingredients || []).map((i) => `${i.strength} ${i.unit}`.trim()).join(" + "), form: info.form, marketed: info.marketed } : null,
+      };
+      return;
+    }
+    // No DIN on the fax (often a brand such as "Lasix"): DPD says which generic it is, so Kroll's history and drug search
+    // look for "furosemide" instead of the brand the pharmacy may never have dispensed.
+    if (!med?.drug_name) return;
+    const found = await race(findDinCandidates({ drug_name: med.drug_name, strength: med.strength }));
+    const generics = new Set((found?.candidates || []).map((c) => genericWord(String(c.ingredient || "").split(" + "))).filter(Boolean));
+    if (generics.size === 1) med.generic_name = [...generics][0];
   }));
 }
 

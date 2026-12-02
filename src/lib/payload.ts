@@ -94,6 +94,8 @@ export function drugNameTerm(med: Script["medications"][number] | undefined): st
       .replace(/[^A-Za-z0-9 \-']/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+  const generic = (med.generic_name ?? "").trim();
+  if (generic) return generic;                                  // DPD's generic ("furosemide") beats the brand on the fax ("Lasix")
   const raw = (med.drug_name ?? "").trim();
   const head = strip(raw.split("(")[0]);                       // brand (or the only name) before any bracket
   if (head) return head;

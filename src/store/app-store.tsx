@@ -44,6 +44,8 @@ export interface ManualScriptInput {
   prescriber_name: string;
   license_number: string;
   drug_name: string;
+  /** Generic name from Health Canada's DPD ("furosemide" for a fax that says "Lasix"). */
+  generic_name?: string;
   din: string;
   strength: string;
   quantity: number;
@@ -69,7 +71,7 @@ export interface ManualScriptInput {
   extra_flags?: string[];
   /** Second, third... medication on the same fax. */
   extra_meds?: Array<{
-    drug_name: string; din: string; strength: string; quantity: number; refills: number; sig: string; is_compound: boolean;
+    drug_name: string; generic_name?: string; din: string; strength: string; quantity: number; refills: number; sig: string; is_compound: boolean;
     din_candidates?: DinCandidate[]; din_source?: string;
   }>;
 }
@@ -613,6 +615,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           {
             id: uid("med"),
             drug_name: enriched.drug_name || (input.drug_id ? `Kroll drug ${input.drug_id}` : ""),
+            generic_name: input.generic_name || undefined,
             din: enriched.din,
             strength: enriched.strength,
             quantity: input.quantity,
@@ -638,6 +641,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
             return {
               id: uid("med"),
               drug_name: e2.drug_name || x.drug_name,
+              generic_name: x.generic_name || undefined,
               din: e2.din,
               strength: e2.strength,
               quantity: x.quantity,
