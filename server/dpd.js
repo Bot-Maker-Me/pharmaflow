@@ -188,3 +188,66 @@ export async function findDinCandidates(query, fetchImpl = fetch) {
 export function pickUnique(candidates) {
   return Array.isArray(candidates) && candidates.length === 1 ? candidates[0] : null;
 }
+
+/**
+ * Look one DIN up in Health Canada's DPD: the official product (brand, ingredients with strengths, dosage form, market status).
+ * @returns {Promise<{found: boolean, din: string, brand?: string, company?: string, ingredients?: Array<{name: string, strength: string, unit: string}>, form?: string, marketed?: boolean}>}
+ */
+export async function dinInfo(rawDin, fetchImpl = fetch) {
+  const din = String(rawDin || "").replace(/\D/g, "").padStart(8, "0").slice(-8);
+  const prod = await dpd(fetchImpl, "drugproduct", { din });
+  const p = prod.find((x) => String(x.drug_identification_number || "").padStart(8, "0") === din) || prod[0];
+  if (!p?.drug_code) return { found: false, din };
+  const code = String(p.drug_code);
+  const [ai, form, status] = await Promise.all([
+    dpd(fetchImpl, "activeingredient", { id: code }),
+    dpd(fetchImpl, "form", { id: code }),
+    dpd(fetchImpl, "status", { id: code }),
+  ]);
+  return {
+    found: true,
+    din,
+    brand: p.brand_name || "",
+    company: p.company_name || "",
+    ingredients: ai.map((x) => ({ name: String(x.ingredient_name || "").toLowerCase(), strength: String(x.strength || ""), unit: String(x.strength_unit || "") })),
+    form: form.map((x) => x.pharmaceutical_form_name).filter(Boolean).join(", "),
+    marketed: status.length ? latestIsMarketed(status) : true,
+  };
+}
+
+function wordsOf(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\(.*?\)/g, " ")
+    .replace(/\d+(?:[.,]\d+)?\s*(mg|mcg|ug|g|ml|iu|%)?/g, " ")
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 4 && !NOISE.has(w));
+}
+
+/**
+ * Does the drug on the fax agree with the official DPD product for its DIN? Pure function (no network).
+ * @param {{drug_name?: string, strength?: string}} med
+ * @param {Awaited<ReturnType<typeof dinInfo>>} info
+ * @returns {{status: "match" | "mismatch" | "not_found", notes: string[]}}
+ */
+export function compareToDpd(med, info) {
+  if (!info?.found) {
+    return { status: "not_found", notes: [`DIN ${info?.din || ""} is not in Health Canada's drug database - check the digits on the fax`] };
+  }
+  const notes = [];
+  const official = `${info.brand} ${(info.ingredients || []).map((i) => i.name).join(" ")}`.toLowerCase();
+  const words = wordsOf(med?.drug_name);
+  if (words.length && !words.some((w) => official.includes(w))) {
+    notes.push(`the fax says "${med?.drug_name}" but this DIN is ${info.brand}${info.ingredients?.length ? ` (${info.ingredients.map((i) => i.name).join(" + ")})` : ""}`);
+  }
+  const want = parseStrength(med?.strength) || parseStrength(med?.drug_name);
+  if (want && info.ingredients?.length && !info.ingredients.some((i) => sameStrength(want, i.strength, i.unit))) {
+    notes.push(`the fax says ${want.value} ${want.unit} but this DIN is ${info.ingredients.map((i) => `${i.strength} ${i.unit}`.trim()).join(" + ")}`);
+  }
+  const form = wantedForm(`${med?.drug_name || ""} ${med?.strength || ""}`);
+  if (form && info.form && !info.form.toLowerCase().includes(form)) {
+    notes.push(`the fax says ${form} but this DIN is ${info.form}`);
+  }
+  if (info.marketed === false) notes.push("Health Canada lists this product as no longer marketed");
+  return { status: notes.length ? "mismatch" : "match", notes };
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findDinCandidates, parseStrength, pickUnique, searchTerm, wantedForm } from "./dpd.js";
+import { compareToDpd, dinInfo, findDinCandidates, parseStrength, pickUnique, searchTerm, wantedForm } from "./dpd.js";
 
 function mockFetch(db) {
   return async (url) => {
@@ -72,4 +72,36 @@ test("ambiguous matches are not auto-picked", async () => {
 test("API failure returns no candidates instead of throwing", async () => {
   const r = await findDinCandidates({ drug_name: "fluoxetine 10 mg" }, async () => { throw new Error("down"); });
   assert.deepEqual(r.candidates, []);
+});
+
+test("compareToDpd: matching fax, wrong strength, wrong form, unknown DIN", () => {
+  const info = { found: true, din: "02466767", brand: "MINT-FUROSEMIDE", ingredients: [{ name: "furosemide", strength: "40", unit: "MG" }], form: "Tablet", marketed: true };
+  assert.equal(compareToDpd({ drug_name: "Mint-Furosemide 40mg TAB", strength: "40mg" }, info).status, "match");
+  const wrongStrength = compareToDpd({ drug_name: "Furosemide 20mg tablet" }, info);
+  assert.equal(wrongStrength.status, "mismatch");
+  assert.match(wrongStrength.notes.join(" "), /20 mg.*40 MG/);
+  assert.match(compareToDpd({ drug_name: "Furosemide 40 mg capsule" }, info).notes.join(" "), /capsule.*Tablet/);
+  assert.equal(compareToDpd({ drug_name: "x" }, { found: false, din: "12345678" }).status, "not_found");
+  assert.match(compareToDpd({ drug_name: "Furosemide 40mg" }, { ...info, marketed: false }).notes.join(" "), /no longer marketed/);
+});
+
+test("dinInfo reads the official product from DPD", async () => {
+  const db = {
+    drugproduct: [{ drug_code: 9, drug_identification_number: "02466767", brand_name: "MINT-FUROSEMIDE", company_name: "MINT" }],
+    activeingredient: [{ drug_code: 9, ingredient_name: "FUROSEMIDE", strength: "40", strength_unit: "MG" }],
+    form: [{ drug_code: 9, pharmaceutical_form_name: "Tablet" }],
+    status: [{ drug_code: 9, status: "MARKETED", history_date: "2020-01-01" }],
+  };
+  const f = async (url) => {
+    const u = new URL(url);
+    const ep = u.pathname.split("/").filter(Boolean).pop();
+    const rows = (db[ep] || []).filter((r) => (u.searchParams.get("id") ? String(r.drug_code) === u.searchParams.get("id") : true));
+    return { ok: true, json: async () => rows };
+  };
+  const info = await dinInfo("2466767", f);
+  assert.equal(info.found, true);
+  assert.equal(info.din, "02466767");
+  assert.equal(info.form, "Tablet");
+  assert.equal(info.marketed, true);
+  assert.equal((await dinInfo("11111111", async () => ({ ok: true, json: async () => [] }))).found, false);
 });

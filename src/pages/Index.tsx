@@ -18,6 +18,7 @@ interface FaxMed {
   sig?: string;
   din?: string;
   is_compound?: boolean;
+  dpd_check?: { din: string; status: "match" | "mismatch" | "not_found"; notes: string[] };
   sig_hint?: { to: string; hits: number };
   sig_learned?: { to: string; hits: number };
 }
@@ -261,6 +262,7 @@ export default function Intake() {
           ...(fillDoc ? [`Doctor name on the fax ("${s?.prescriber?.name}") replaced by Kroll's "${fillDoc}", found by the clinic's phone / fax / address - check it`] : []),
           ...sigFlags("", m?.sig, ns0),
           ...(s?.medications ?? []).slice(1).flatMap((mx, i) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name, strength: mx?.strength, known: knownFor(i + 1) }))),
+          ...(s?.medications ?? []).flatMap((mx) => (mx?.dpd_check?.notes?.length ? [`${mx.drug_name || "Drug"}: Health Canada's drug database says ${mx.dpd_check.notes.join("; ")} - check the drug`] : [])),
           ...(fillLic ? [`Licence ${fillLic} filled in from Kroll (Dr ${dr?.first} ${dr?.last}, found by name) - the fax had none`] : []),
           ...(fillDin ? [`DIN ${fillDin} taken from Kroll (${en?.drug?.reason})${faxDin ? `; replaces ${faxDin} read from the fax, which is not a Kroll product` : ""} - check it is the product you want`] : []),
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),

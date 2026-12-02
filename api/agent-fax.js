@@ -5,6 +5,7 @@
  * One Anthropic call decides "is this a prescription?" and extracts the fields; the result is stored in
  * inbound_faxes (one row per store + mail_id). Non-prescriptions (ads, reports) are stored as "other".
  */
+import { compareToDpd, dinInfo } from "../server/dpd.js";
 import { extractJson, keyMatches, parseDataUrl, sbHeaders, supabaseConfig, uploadPrivateImage } from "../server/agent-common.js";
 import { applySigLearning, bumpMapping, inferMappings, insertFeedback } from "../server/learning.js";
 import { sigFixIsSafe } from "../server/sig-safe.js";
@@ -53,6 +54,22 @@ async function readFax(dataUrl) {
 }
 
 /** Sig fixes staff made before (same sig text -> same correction, 2+ times). */
+/** Health Canada check of every DIN read from the fax: does the official product match the drug, strength and form on the fax? */
+async function attachDpdChecks(script) {
+  const meds = Array.isArray(script?.medications) ? script.medications.slice(0, 4) : [];
+  await Promise.all(meds.map(async (med) => {
+    const digits = String(med?.din || "").replace(/\D/g, "");
+    if (digits.length < 7 || digits.length > 8 || med?.is_compound) return;
+    const info = await Promise.race([dinInfo(digits), new Promise((r) => setTimeout(() => r(null), 9000))]).catch(() => null);
+    if (!info) return;                                   // DPD unreachable: say nothing rather than guess
+    const { status, notes } = compareToDpd(med, info);
+    med.dpd_check = {
+      din: info.din, status, notes,
+      official: info.found ? { brand: info.brand, ingredient: (info.ingredients || []).map((i) => i.name).join(" + "), strength: (info.ingredients || []).map((i) => `${i.strength} ${i.unit}`.trim()).join(" + "), form: info.form, marketed: info.marketed } : null,
+    };
+  }));
+}
+
 async function loadSigMappings(cfg, storeId) {
   try {
     const q = new URLSearchParams({
@@ -415,6 +432,7 @@ export default async function handler(req, res) {
   const isRx = result.is_prescription === true && scripts.length > 0;
   const cfg = supabaseConfig();
   if (isRx && cfg) applyLearnedSig(scripts[0], await loadSigMappings(cfg, storeId));
+  if (isRx) await attachDpdChecks(scripts[0]).catch((e) => console.error("[agent-fax] DPD check failed:", String(e).slice(0, 200)));
   if (!cfg) return send(res, 202, { ok: true, stored: false, doc_type: result.doc_type || "other", is_prescription: isRx });
   const imageUrl = isRx ? await uploadPrivateImage(cfg, `${storeId}/fax-${mailId}.jpg`, image) : null;   // keep images only for prescriptions
   const row = {
