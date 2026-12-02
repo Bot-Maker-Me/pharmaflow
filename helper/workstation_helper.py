@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.23"
+VERSION = "1.5.24"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -533,15 +533,27 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             pass
     if step == "doctor":
         t.press("f7")
+        if not SETTINGS.dry_run:
+            time.sleep(1.2)                       # the doctor search needs a moment to open before it takes typing
         t.paste(data["prescriber_license"])
+        if not SETTINGS.dry_run:
+            time.sleep(0.4)
         t.press("enter")
         if not SETTINGS.dry_run:
-            time.sleep(1.0)
+            time.sleep(1.2)
+        n = None
         try:
             import kroll_driver
             n = kroll_driver.patient_hits()        # same "N Records Found" counter on the doctor list
+            if not n and not SETTINGS.dry_run:     # nothing listed (box still empty / typed too early): once more
+                t.hotkey("ctrl", "a")
+                t.paste(data["prescriber_license"])
+                time.sleep(0.4)
+                t.press("enter")
+                time.sleep(1.2)
+                n = kroll_driver.patient_hits()
         except Exception:  # noqa: BLE001
-            n = None
+            pass
         if n is not None and n > 1:
             return (f"!Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
                     "Pick the right one (the fuller name and address) and press Enter.")
