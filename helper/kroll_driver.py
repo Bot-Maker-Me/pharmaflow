@@ -553,9 +553,38 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
         return fail("F2", "the sort-pages window did not open")
 
     log("3/5 choosing 'Use to process prescription(s)'")
-    combo = wait_for(DEST_ID)
+    combo = wait_for(DEST_ID, timeout=3)
     if combo is None:
-        return fail("destination", "the destination box was not found")
+        # A fax with several pages opens with its pages under "Unprocessed Pages" and no document yet: add one (the green +)
+        # so the destination box appears. Only buttons that clearly ADD a document are pressed; never delete / remove / process.
+        sw = find(class_name=SORT_CLASS)
+        names: List[str] = []
+        if sw is not None:
+            try:
+                for c in _walk(sw):
+                    nm = (_text(c) or "").strip()
+                    aid = (c.element_info.automation_id or "").strip()
+                    if nm or aid:
+                        names.append(f"{(c.element_info.control_type or '?')}:{nm or '-'}|{aid or '-'}")
+            except Exception:  # noqa: BLE001
+                pass
+            for c in _walk(sw):
+                try:
+                    low = f"{_text(c)} {c.element_info.automation_id or ''}".lower()
+                    if re.search(r"\b(add|new|create)\b|btnadd|btnnew", low) and not re.search(r"delete|remove|process|save|later|cancel|close|star|favou?rite", low):
+                        log(f"adding a document with '{_text(c) or c.element_info.automation_id}'")
+                        try:
+                            c.invoke()
+                        except Exception:  # noqa: BLE001
+                            c.click_input()
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            combo = wait_for(DEST_ID, timeout=5)
+        if combo is None:
+            seen = "; ".join(dict.fromkeys(names))[:600]
+            return fail("destination", "the destination box was not found (this fax may have several pages: add a document with the green + in Kroll, "
+                                       "then press Do it again). Window controls: " + (seen or "none readable"))
 
     def chosen() -> str:
         try:
