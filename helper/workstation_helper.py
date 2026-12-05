@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.24"
+VERSION = "1.5.25"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")

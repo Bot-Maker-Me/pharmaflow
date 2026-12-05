@@ -6,7 +6,7 @@ Read this first. It exists so you do not need to re-explore the repo. Read only 
 Fax prescription intake for Canadian pharmacies using Kroll (SQL Server, no public API).
 Three parts:
 1. **`helper/flow.py`** - the ONE server-PC file (Python, ~2500 lines). Polls Kroll SQL, reads fax images, talks to the cloud, learns from staff.
-2. **`helper/workstation_helper.py`** - keystroke helper on a workstation (types into Kroll after staff verify). Not used in SHADOW mode. Kroll entry is guided: `KrollGuidedDialog` calls `/autofill` with `step` = patient|doctor|drug|sig|qty (Rx Dropoff Form); staff pick the drug/Y themselves.
+2. **`helper/workstation_helper.py`** - keystroke helper on a workstation (types into Kroll after staff verify). Not used in SHADOW mode. Kroll entry is guided: `KrollGuidedDialog` calls `/autofill` with `step` = patient|doctor|drug|sig|qty (Rx Dropoff Form); staff pick the drug/Y themselves. "Do it" opens the fax via `kroll_driver.select_row`: focus the Inbound Docs list, Ctrl+Home (plain Home only moves to the first column), Down to the fax's row, then prove it (highlighted row = target, preview follows the cursor) before F2; any doubt opens nothing. Never accept "the preview changed" alone as proof.
 3. **Web app** - React + Vite + Tailwind + shadcn (`src/`), Vercel serverless functions (`api/`), Supabase (`supabase/migrations`).
 
 ## Hard rules
