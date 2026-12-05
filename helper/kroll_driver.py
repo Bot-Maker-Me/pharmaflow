@@ -28,9 +28,9 @@ STEP_TIMEOUT = 12.0
 
 # ---------- pure helpers (tested without Kroll) ----------
 def parse_kroll_dt(text: str) -> Optional[dt.datetime]:
-    """'27/11/2026 7:22:42 PM', '27/11/2026 19:22' or '2026-11-27 19:22:42' -> datetime (seconds optional)."""
+    """'27/11/2026 7:22:42 PM', '27/11/2026 19:22' or '2026-11-27 19:22:42[.123]' -> datetime (seconds optional, fractions dropped)."""
     t = (text or "").strip()
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$", t)
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$", t)
     if m:
         y, mo, d, h, mi, s = (int(x or 0) for x in m.groups())
         return dt.datetime(y, mo, d, h, mi, s)
@@ -470,69 +470,161 @@ def preview_thumb(grid: Any) -> Optional[List[int]]:
         return None
 
 
+def settle_thumb(grid: Any, wait: float = 4.0) -> Optional[List[int]]:
+    """The preview picture once it has stopped changing (two grabs in a row the same), or the last grab after `wait`."""
+    end = time.monotonic() + wait
+    prev = preview_thumb(grid)
+    while time.monotonic() < end:
+        time.sleep(0.4)
+        now = preview_thumb(grid)
+        if prev is not None and now is not None and thumb_diff(prev, now) <= 1.5:
+            return now
+        prev = now
+    return prev
+
+
+def _visible_rows() -> List[Dict[str, Any]]:
+    rows = read_fax_rows()
+    return [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]
+
+
+def _index_of(rows: List[Dict[str, Any]], row: Dict[str, Any]) -> Optional[int]:
+    return next((i for i, r in enumerate(rows) if r["date"] == row["date"] and r["desc"] == row["desc"]), None)
+
+
 def select_row(row: Dict[str, Any], log=print) -> bool:
-    """Make `row` the fax Kroll has LOADED (F2 processes the loaded document, not the row that merely has the cursor).
-    Kroll does not expose its header or selection to Windows, so the proof is the picture: click the row (inside the list's own
-    rectangle only), nudge with Up/Down so the preview reloads, and go on only when the preview CHANGED to another fax. A row
-    that is already the only highlighted one (staff selected it) is accepted without clicking. Otherwise nothing is opened."""
+    """Make `row` the fax Kroll has LOADED (F2 processes the loaded document).
+
+    Earlier versions failed in two ways, both ending on the LAST pending fax (the one Kroll has loaded by default):
+    - the keyboard walk pressed Home, which in Kroll's list moves to the first COLUMN, not the first row, so the Down presses
+      started from the last row and stayed there;
+    - the mouse version accepted ANY change of the preview picture as proof, and the picture also changes when Kroll is just
+      brought to the front, so it pressed F2 on whatever fax was already loaded.
+
+    Now: focus the list, Ctrl+Home (first ROW - a fixed starting point), Down exactly as many times as the target's position,
+    then prove it twice before anything is opened: (1) the row drawn as selected is the target (when the highlight can be
+    read) and (2) the preview follows the cursor - one row away the picture differs, back on the target it is the same picture
+    again. Any doubt = nothing is opened and staff are told to click the fax themselves."""
     global LAST_SELECT_NOTE
     LAST_SELECT_NOTE = ""
-    from pywinauto import mouse
     from pywinauto.keyboard import send_keys
 
-    def same(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        return a["date"] == b["date"] and a["desc"] == b["desc"]
-
-    rows = read_fax_rows()
-    rows = [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]
-    idx = next((i for i, r in enumerate(rows) if same(r, row)), None)
-    if idx is None:
+    rows = _visible_rows()
+    if _index_of(rows, row) is None:
         log("the fax is no longer in the list")
         return False
     grid = find(FAX_LIST_ID)
     if grid is None:
         LAST_SELECT_NOTE = " The fax list was not found."
         return False
+
+    # 1) Kroll in front and the LIST has the keyboard (the keys below must reach the list, not a filter box).
     try:
         _focus_main()
     except Exception:  # noqa: BLE001
         pass
+    time.sleep(0.4)
+    try:
+        grid.set_focus()
+    except Exception as exc:  # noqa: BLE001
+        log(f"could not focus the list through UI Automation: {str(exc)[:60]}")
     time.sleep(0.3)
+    focused = None
+    try:
+        focused = bool(grid.has_keyboard_focus())
+    except Exception:  # noqa: BLE001
+        pass
+    if focused is False:
+        # Click inside the list once (on the target row, inside the list's own rectangle) so the list takes the keyboard.
+        idx0 = _index_of(rows, row)
+        g, rc = grid.rectangle(), rows[idx0]["ctrl"].rectangle()
+        x, y = rc.left + min(60, max(rc.width() // 4, 10)), (rc.top + rc.bottom) // 2
+        if not (g.left <= x <= g.right and g.top <= y <= g.bottom and rc.height() >= 6):
+            LAST_SELECT_NOTE = " Kroll's fax list did not take the keyboard. Click the fax you want in Kroll yourself, then press Do it again."
+            return False
+        from pywinauto import mouse
+        mouse.click(button="left", coords=(x, y))
+        time.sleep(0.6)
 
+    # 2) Ctrl+Home = first ROW of the list (plain Home only moves to the first column). The list scrolls to its top.
+    send_keys("^{HOME}")
+    time.sleep(0.8)
+    rows = _visible_rows()
+    idx = _index_of(rows, row)
+    if idx is None:
+        # The fax is further down than one screen of rows: go to the bottom row on screen, then one row at a time (each Down
+        # scrolls the list by one) until the fax shows. Stops when the list no longer moves (end of the list).
+        if not rows:
+            LAST_SELECT_NOTE = " Kroll's fax list was empty after going to the top."
+            return False
+        for _ in range(len(rows) - 1):
+            send_keys("{DOWN}")
+            time.sleep(0.12)
+        for _ in range(300):
+            before = [(r["date"], r["desc"]) for r in rows]
+            send_keys("{DOWN}")
+            time.sleep(0.35)
+            rows = _visible_rows()
+            idx = _index_of(rows, row)
+            if idx is not None:
+                break
+            if [(r["date"], r["desc"]) for r in rows] == before:
+                break
+        if idx is None:
+            LAST_SELECT_NOTE = " The fax was not found while walking down Kroll's list. Click it in Kroll yourself, then press Do it again."
+            return False
+        here = len(rows) - 1                        # the cursor is on the bottom row on screen
+        if here > idx:
+            send_keys("{UP}" * (here - idx))
+        time.sleep(0.4)
+    else:
+        for _ in range(idx):                        # Ctrl+Home put the cursor on the first row: Down exactly `idx` times
+            send_keys("{DOWN}")
+            time.sleep(0.12)
+
+    # 3) Proof before F2.
+    on_target = settle_thumb(grid)
+    rows = _visible_rows()
+    idx = _index_of(rows, row)
+    if idx is None:
+        LAST_SELECT_NOTE = " The list changed while selecting (a new fax arrived?). Press Do it again."
+        return False
     marked = highlighted_rows(rows)
-    if marked == [idx]:
-        log(f"row {idx + 1} of {len(rows)} is already the selected one")
-        return True
-
-    g, rc = grid.rectangle(), rows[idx]["ctrl"].rectangle()
-    if rc.top < g.top - 2 or rc.bottom > g.bottom + 2 or rc.height() < 6:
-        LAST_SELECT_NOTE = " The fax row is not fully visible in Kroll's list (scroll the list so it shows, or select the fax yourself)."
+    if marked and marked != [idx]:
+        LAST_SELECT_NOTE = (f" Kroll shows row {marked[0] + 1} as selected, not the fax's row {idx + 1}, so nothing was opened. "
+                            "Click the fax you want in Kroll yourself, then press Do it again.")
         return False
-    x, y = rc.left + min(60, max(rc.width() // 4, 10)), (rc.top + rc.bottom) // 2
-    if not (g.left <= x <= g.right and g.top <= y <= g.bottom):
-        LAST_SELECT_NOTE = " The click position was outside Kroll's list, so nothing was clicked."
+    proven_by_preview = None
+    if len(rows) > 1 and on_target is not None:
+        away, back = ("{UP}", "{DOWN}") if idx > 0 else ("{DOWN}", "{UP}")
+        send_keys(away)
+        neighbour = settle_thumb(grid)
+        send_keys(back)
+        again = settle_thumb(grid)
+        if neighbour is not None and again is not None:
+            follows = thumb_diff(on_target, neighbour) > 3.0
+            returned = thumb_diff(on_target, again) <= 3.0
+            # Two faxes from the same clinic can look alike as a small picture, so "the neighbour looks the same" is only fatal
+            # when the highlight does not already show the target. Not coming back to the same picture is always fatal.
+            proven_by_preview = returned and (follows or marked == [idx])
+            if not proven_by_preview:
+                LAST_SELECT_NOTE = (" Kroll's preview did not follow the selection (the arrow keys may not be reaching the fax list), "
+                                    "so nothing was opened. Click the fax you want in Kroll yourself, then press Do it again.")
+                return False
+        marked = highlighted_rows(rows)
+        if marked and marked != [idx]:
+            LAST_SELECT_NOTE = " The selection moved off the fax while checking it, so nothing was opened. Press Do it again."
+            return False
+    if not marked and proven_by_preview is None:
+        if len(rows) == 1:
+            log("only one fax in the list: it is the selected one")
+            return True
+        LAST_SELECT_NOTE = (" Could not confirm on screen which fax Kroll has selected, so nothing was opened. "
+                            "Click the fax you want in Kroll yourself, then press Do it again.")
         return False
-
-    before = preview_thumb(grid)
-    mouse.click(button="left", coords=(x, y))
-    time.sleep(0.9)
-    if len(rows) > 1:
-        send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")        # make Kroll load the fax under the cursor
-    end = time.monotonic() + 7.0
-    changed = False
-    while time.monotonic() < end:
-        time.sleep(0.5)
-        now = preview_thumb(grid)
-        if before is not None and now is not None and thumb_diff(before, now) > 3.0:
-            changed = True
-            break
-    if changed:
-        time.sleep(1.0)                                               # let the new picture finish drawing
-        log(f"row {idx + 1} of {len(rows)} clicked and the preview changed to it")
-        return True
-    LAST_SELECT_NOTE = (" The preview did not change after selecting the fax, so Kroll may still be showing another fax. "
-                        "Click the fax you want in Kroll yourself, then press Do it again.")
-    return False
+    log(f"row {idx + 1} of {len(rows)} selected from the top of the list with the arrow keys and checked"
+        f"{' (highlight)' if marked else ''}{' (preview)' if proven_by_preview else ''}")
+    return True
 
 
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
