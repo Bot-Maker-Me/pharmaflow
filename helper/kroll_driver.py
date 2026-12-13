@@ -526,11 +526,29 @@ def preview_thumb(grid: Any) -> Optional[List[int]]:
         return None
 
 
+def _wait_preview(grid: Any, old: Optional[List[int]], timeout: float) -> Optional[List[int]]:
+    """Wait until Kroll's preview differs from `old` and has stopped changing (finished drawing). The new picture, or None."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        time.sleep(0.4)
+        now = preview_thumb(grid)
+        if old is not None and now is not None and thumb_diff(old, now) > 3.0:
+            settle = time.monotonic() + 4.0
+            while time.monotonic() < settle:                    # a multi-page fax draws in steps: wait for a still picture
+                time.sleep(0.5)
+                nxt = preview_thumb(grid)
+                if nxt is not None and thumb_diff(now, nxt) <= 1.5:
+                    return nxt
+                now = nxt if nxt is not None else now
+            return now
+    return None
+
+
 def select_row(row: Dict[str, Any], log=print) -> bool:
     """Make `row` the fax Kroll has LOADED (F2 processes the loaded document, not the row that merely has the cursor).
-    Kroll does not expose its header or selection to Windows, so the proof is the picture: click the row (inside the list's own
-    rectangle only), nudge with Up/Down so the preview reloads, and go on only when the preview CHANGED to another fax. A row
-    that is already the only highlighted one (staff selected it) is accepted without clicking. Otherwise nothing is opened."""
+    The blue highlight alone is never trusted: Kroll can highlight one row while still showing (and F2-processing) another,
+    usually the last fax it loaded. So: click the row, step ONE row away with the arrow key and wait for that fax to load,
+    step back and wait for the preview to change again, then check the highlight is on our row. Otherwise nothing is opened."""
     global LAST_SELECT_NOTE
     LAST_SELECT_NOTE = ""
     from pywinauto import mouse
@@ -553,12 +571,7 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         _focus_main()
     except Exception:  # noqa: BLE001
         pass
-    time.sleep(0.3)
-
-    marked = highlighted_rows(rows)
-    if marked == [idx]:
-        log(f"row {idx + 1} of {len(rows)} is already the selected one")
-        return True
+    time.sleep(0.4)
 
     g, rc = grid.rectangle(), rows[idx]["ctrl"].rectangle()
     if rc.top < g.top - 2 or rc.bottom > g.bottom + 2 or rc.height() < 6:
@@ -569,25 +582,26 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         LAST_SELECT_NOTE = " The click position was outside Kroll's list, so nothing was clicked."
         return False
 
-    before = preview_thumb(grid)
-    mouse.click(button="left", coords=(x, y))
-    time.sleep(0.9)
-    if len(rows) > 1:
-        send_keys("{UP}{DOWN}" if idx > 0 else "{DOWN}{UP}")        # make Kroll load the fax under the cursor
-    end = time.monotonic() + 7.0
-    changed = False
-    while time.monotonic() < end:
-        time.sleep(0.5)
-        now = preview_thumb(grid)
-        if before is not None and now is not None and thumb_diff(before, now) > 3.0:
-            changed = True
-            break
-    if changed:
-        time.sleep(1.0)                                               # let the new picture finish drawing
-        log(f"row {idx + 1} of {len(rows)} clicked and the preview changed to it")
-        return True
-    LAST_SELECT_NOTE = (" The preview did not change after selecting the fax, so Kroll may still be showing another fax. "
-                        "Click the fax you want in Kroll yourself, then press Do it again.")
+    for attempt in (1, 2):
+        mouse.click(button="left", coords=(x, y))               # puts the keyboard in the list and the cursor on our row
+        time.sleep(1.0)
+        if len(rows) == 1:                                       # nothing else to load: the only fax is the loaded one
+            log("only one fax in the list")
+            return True
+        away, back = ("{DOWN}", "{UP}") if idx < len(rows) - 1 else ("{UP}", "{DOWN}")
+        start = preview_thumb(grid)
+        send_keys(away)                                          # load the neighbour (forces Kroll to change the loaded fax)
+        mid = _wait_preview(grid, start, 8.0) or preview_thumb(grid)   # no change = the neighbour was the stale fax: fine
+        send_keys(back)                                          # back to our row: Kroll must load it now
+        got = _wait_preview(grid, mid, 10.0)
+        marked = highlighted_rows(rows)
+        hdr_ok = header_is(row) if selected_header() else None   # only when Kroll exposes the header text
+        if got is not None and marked in ([idx], []) and hdr_ok is not False:
+            log(f"row {idx + 1} of {len(rows)} loaded (attempt {attempt}, preview changed, highlight {marked or 'unreadable'})")
+            return True
+        log(f"attempt {attempt}: row {idx + 1} not loaded (preview changed: {got is not None}, highlight {marked}, header ok: {hdr_ok})")
+    LAST_SELECT_NOTE = (" Kroll did not load this fax in its preview, so F2 would have opened a different fax. Nothing was opened. "
+                        "Click the fax in Kroll yourself, wait for its picture to show, then press Do it again.")
     return False
 
 
