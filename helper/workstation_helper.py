@@ -780,9 +780,13 @@ def kroll_open_fax():
         rows = kroll_driver.read_fax_rows()
         if not rows:
             return jsonify({"status": "error", "message": "Open Kroll on Inbound Docs (Show: Pending) first - the fax list was not found."}), 409
+        log.info("open-fax: received=%r sender=%r, %d rows in Kroll list", received, sender, len(rows))
+        for i, r in enumerate(rows):
+            log.info("open-fax:   row %d: date=%r desc=%r", i, r["date"], r["desc"])
         m = kroll_driver.match_row([{"date": r["date"], "desc": r["desc"]} for r in rows], received, sender)
         if not m["ok"]:
             return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}"}), 409
+        log.info("open-fax: matched row date=%r desc=%r tie=%s", m["row"]["date"], m["row"]["desc"], m.get("tie"))
         row = next(r for r in rows if r["date"] == m["row"]["date"] and r["desc"] == m["row"]["desc"])
         res = kroll_driver.open_fax_as_prescription(row, log=lambda t: log.info("open-fax: %s", t))
         if not res["ok"]:

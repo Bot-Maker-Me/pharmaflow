@@ -101,6 +101,7 @@ export function KrollGuidedDialog({
 
   /** One button: open the fax in Kroll (clears it from Pending), then type the patient and the doctor. Stops at the first problem. */
   const runAuto = async () => {
+    console.log(`[KrollGuidedDialog] runAuto for script ${script.id}, faxMailId=${script.faxMailId}, received=${script.faxReceived}`);
     setAuto(true);
     setResults({});
     const opened = await openKrollFax(script.id);
