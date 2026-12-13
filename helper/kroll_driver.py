@@ -339,23 +339,79 @@ def _text(c: Any) -> str:
         return ""
 
 
-def read_fax_rows() -> List[Dict[str, Any]]:
-    """Rows of the Inbound Docs list as {date, desc, ctrl}. Only rows Kroll currently shows."""
-    grid = find(FAX_LIST_ID)
-    if grid is None:
-        return []
-    rows = []
-    for r in grid.children():
-        if not (r.element_info.automation_id or "").startswith("Row "):
+def _grid_rows(grid: Any) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    try:
+        kids = grid.children()
+    except Exception:  # noqa: BLE001
+        return rows
+    for r in kids:
+        try:
+            if not (r.element_info.automation_id or "").startswith("Row "):
+                continue
+            cells = [_text(k) for k in r.children()]
+        except Exception:  # noqa: BLE001
             continue
-        cells = [_text(k) for k in r.children()]
         if len(cells) >= 2:
             rows.append({"date": cells[0], "desc": cells[1], "ctrl": r})
     return rows
 
 
+LAST_GRID_NOTE = ""
+
+
+def fax_grid() -> Optional[Any]:
+    """THE Inbound Docs list. Kroll uses the same control id (Grid_dbgGrid) for other lists too (Callbacks, Mail, ...), so the
+    first one found can be an empty or unrelated list: pick the visible one whose rows are fax rows (a date + a sender)."""
+    global LAST_GRID_NOTE
+    grids: List[Any] = []
+    for w in kroll_windows():
+        for c in _walk(w):
+            try:
+                if c.element_info.automation_id == FAX_LIST_ID:
+                    grids.append(c)
+            except Exception:  # noqa: BLE001
+                continue
+    best, best_score = None, -1
+    for g in grids:
+        rows = _grid_rows(g)
+        faxlike = sum(1 for r in rows if parse_kroll_dt(r["date"]) and digits(r["desc"]))
+        try:
+            visible = bool(g.is_visible())
+        except Exception:  # noqa: BLE001
+            visible = False
+        score = faxlike * 10 + (5 if visible else 0)
+        if score > best_score:
+            best, best_score = g, score
+    LAST_GRID_NOTE = f"Kroll windows: {len(kroll_windows())}, lists named {FAX_LIST_ID}: {len(grids)}"
+    return best
+
+
+def show_kroll() -> None:
+    """Un-minimise Kroll's windows and bring the one holding the fax list to the front (a minimised window hides its rows)."""
+    for w in kroll_windows():
+        try:
+            if w.is_minimized():
+                w.restore()
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(0.4)
+    try:
+        g = fax_grid()
+        (g.top_level_parent() if g is not None else kroll_windows()[0]).set_focus()
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(0.4)
+
+
+def read_fax_rows() -> List[Dict[str, Any]]:
+    """Rows of the Inbound Docs list as {date, desc, ctrl}. Only rows Kroll currently shows."""
+    grid = fax_grid()
+    return _grid_rows(grid) if grid is not None else []
+
+
 def _focus_main() -> None:
-    grid = find(FAX_LIST_ID)
+    grid = fax_grid()
     if grid is not None:
         top = grid.top_level_parent()
         top.set_focus()
@@ -387,7 +443,7 @@ def selected_header() -> Optional[Dict[str, str]]:
     """The preview header of the window that holds the fax list (only that window: other open Kroll windows, such as an
     old Rx Dropoff form, can carry an old 'Fax From' header of their own)."""
     try:
-        grid = find(FAX_LIST_ID)
+        grid = fax_grid()
         roots = [grid.top_level_parent()] if grid is not None else kroll_windows()
         texts: List[str] = []
         for w in roots:
@@ -489,7 +545,7 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
     if idx is None:
         log("the fax is no longer in the list")
         return False
-    grid = find(FAX_LIST_ID)
+    grid = fax_grid()
     if grid is None:
         LAST_SELECT_NOTE = " The fax list was not found."
         return False
@@ -640,7 +696,7 @@ def main() -> int:
     rows = read_fax_rows()
     if not rows:
         print("Could not read Kroll's Inbound Docs list. Open Kroll to Inbound Docs (Show: Pending) first.")
-        print(f"(Kroll windows seen: {len(kroll_windows())}; list control found: {find(FAX_LIST_ID) is not None})")
+        print(f"(Kroll windows seen: {len(kroll_windows())}; list control found: {fax_grid() is not None}; {LAST_GRID_NOTE})")
         return 1
     print(f"{len(rows)} fax row(s) visible in the list.")
     if a.test_fax:
