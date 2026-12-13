@@ -287,16 +287,24 @@ export function renameToGeneric(med, generic, brand) {
   const g = generic.charAt(0).toUpperCase() + generic.slice(1).toLowerCase();
   const name = String(med.drug_name || "");
   const words = String(brand || "").toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 3 && !NOISE.has(w));
+  const gen = generic.toLowerCase();
   let renamed = name;
-  let hit = false;
-  for (const w of words) {
-    const re = new RegExp(`\\b${w}\\b`, "i");
-    if (re.test(renamed)) {
-      renamed = renamed.replace(re, hit ? "" : g);
-      hit = true;
+  if (new RegExp(`\\b${gen}\\b`, "i").test(name)) {
+    // The generic is already in the name ("Ratio-Tamsulosin SR"): only drop the maker / brand words around it.
+    for (const w of words.filter((x) => x !== gen)) renamed = renamed.replace(new RegExp(`\\b${w}\\b[-\\s]*`, "i"), "");
+    renamed = renamed.replace(/^[-\s]+/, "");
+    renamed = renamed.charAt(0).toUpperCase() + renamed.slice(1);
+  } else {
+    let hit = false;
+    for (const w of words) {
+      const re = new RegExp(`\\b${w}\\b`, "i");
+      if (re.test(renamed)) {
+        renamed = renamed.replace(re, hit ? "" : g);
+        hit = true;
+      }
     }
+    if (!hit) renamed = g;
   }
-  if (!hit) renamed = g;
   med.brand_on_fax = name;
   med.drug_name = renamed.replace(/\s{2,}/g, " ").trim();
   med.generic_name = generic.toLowerCase();
