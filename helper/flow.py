@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.18"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.19"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -803,6 +803,73 @@ def _try_pil_jpeg(raw: bytes, max_side: int = 1600, quality: int = 72) -> Option
     except Exception as exc:
         img_log.warning("PIL compress failed: %s", exc)
         return None
+
+
+FAX_MAX_PAGES = 8                 # pages of one inbound fax sent to the cloud (OCR + review screen)
+FAX_PAGES_B64_BUDGET = 3_400_000  # all pages together must fit one Vercel request (4.5 MB limit)
+
+
+def _page_images(raw: bytes) -> List[Any]:
+    """Every page of one fax file as PIL images: multi-page TIFF frames, PDF pages, else the one picture."""
+    from PIL import Image, ImageSequence  # type: ignore
+    if raw[:4] == b"%PDF":
+        try:
+            import pypdfium2 as pdfium  # type: ignore
+        except ImportError:
+            first = _pdf_first_page(raw)
+            return [first] if first is not None else []
+        pdf = pdfium.PdfDocument(raw)
+        return [pdf[i].render(scale=2.2).to_pil() for i in range(min(len(pdf), FAX_MAX_PAGES))]
+    img = Image.open(io.BytesIO(raw))
+    pages = []
+    for frame in ImageSequence.Iterator(img):
+        pages.append(frame.copy())
+        if len(pages) >= FAX_MAX_PAGES:
+            break
+    return pages
+
+
+def _jpeg_data_url(img: Any, max_side: int, quality: int) -> str:
+    from PIL import Image  # type: ignore
+    img = img.convert("RGB")
+    w, h = img.size
+    scale = min(1.0, max_side / max(w, h))
+    if scale < 1.0:
+        img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=quality, optimize=True)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def fax_page_urls(raws: List[bytes]) -> List[str]:
+    """All pages of a fax (every attachment, every page in it) as JPEG data URLs, in order, small enough for one request.
+    Falls back to the first page only when PIL is missing."""
+    pages: List[Any] = []
+    try:
+        for raw in raws:
+            pages.extend(_page_images(raw))
+    except ImportError:
+        first = bytes_to_data_url(raws[0]) if raws else None
+        return [first] if first else []
+    except Exception as exc:  # noqa: BLE001
+        img_log.warning("Could not split the fax into pages (%s): sending the first page only", exc)
+        first = bytes_to_data_url(raws[0]) if raws else None
+        return [first] if first else []
+    pages = pages[:FAX_MAX_PAGES]
+    urls: List[str] = []
+    for max_side, quality in ((1600, 72), (1300, 60), (1100, 50)):
+        urls = [_jpeg_data_url(p, max_side, quality) for p in pages]
+        if sum(len(u) for u in urls) <= FAX_PAGES_B64_BUDGET:
+            return urls
+    kept: List[str] = []
+    total = 0
+    for u in urls:                                       # still too big: as many pages as fit, in order
+        if total + len(u) > FAX_PAGES_B64_BUDGET:
+            break
+        kept.append(u)
+        total += len(u)
+    img_log.warning("Fax has %d pages; only the first %d fit in one upload", len(urls), len(kept))
+    return kept
 
 
 def bytes_to_data_url(raw: bytes, max_b64_chars: int = 2_800_000) -> Optional[str]:
@@ -1951,9 +2018,25 @@ class CloudClient:
         try:
             resp = self.session.get(self._sibling("agent-fax"), params={"have": ",".join(str(i) for i in ids[:200]), "store_id": self.cfg.store_id},
                                     timeout=CLOUD_TIMEOUT_SEC)
-            return {int(x) for x in (resp.json().get("have") or [])} if resp.status_code == 200 else None
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
+            self.last_need_pages = [int(x) for x in (body.get("need_pages") or [])]
+            return {int(x) for x in (body.get("have") or [])}
         except (requests.RequestException, ValueError):
             return None
+
+    last_need_pages: List[int] = []
+
+    def push_fax_pages(self, mail_id: int, urls: List[str]) -> bool:
+        """Store all pages of a fax the cloud already read (pictures only: no OCR, no AI cost)."""
+        try:
+            resp = self.session.post(self._sibling("agent-fax"), json={
+                "type": "fax_pages", "store_id": self.cfg.store_id, "mail_id": int(mail_id), "page_count": len(urls),
+                "page_images": urls[1:]}, timeout=OCR_TIMEOUT_SEC)
+            return 200 <= resp.status_code < 300
+        except requests.RequestException:
+            return False
 
     def get_open_faxes(self) -> List[Dict[str, Any]]:
         """Pending prescription faxes with the Kroll patient and the DINs that would count as filled."""
@@ -2675,7 +2758,29 @@ class PharmFlowAgent:
                                   item["mail_id"], kp["status"], kp["score"], kp["n_dob"])
         except Exception as exc:
             self.log.warning("Patient lookup by date of birth failed: %s", str(exc)[:120])
+        # One fax can have several attachments (one row each): group them so every page goes up together, in order.
+        groups: Dict[int, Dict[str, Any]] = {}
+        for f in faxes:
+            g = groups.setdefault(int(f["mail_id"]), {**f, "contents": []})
+            g["contents"].append((int(f.get("attachment_id") or 0), f["content_id"]))
+        faxes = list(groups.values())
+
+        def load_pages(fx: Dict[str, Any]) -> List[str]:
+            raws = [load_mail_attachment_bytes(self.db.ensure(), cid) for _, cid in sorted(fx["contents"], key=lambda t: t[0])]
+            return fax_page_urls([r for r in raws if r])
+
         stored = self.cloud.stored_fax_ids([int(f["mail_id"]) for f in faxes]) if faxes else None
+        # Faxes stored before all pages were sent: upload the missing pages (pictures only, no AI cost).
+        sent_pages = getattr(self, "_pages_sent", set())
+        self._pages_sent = sent_pages
+        for mid in [m for m in (self.cloud.last_need_pages or []) if m in groups and m not in sent_pages][:3]:
+            sent_pages.add(mid)
+            try:
+                urls = load_pages(groups[mid])
+                if urls and self.cloud.push_fax_pages(mid, urls):
+                    self.log.info("Fax Mail=%s: %d page(s) stored for the review screen", mid, len(urls))
+            except Exception as exc:  # noqa: BLE001
+                self.log.warning("Fax Mail=%s pages upload failed: %s", mid, str(exc)[:120])
         done = 0
         for fax in reversed(faxes):                              # oldest first
             if done >= INBOUND_FAX_PER_CYCLE:
@@ -2691,15 +2796,14 @@ class PharmFlowAgent:
                 continue
             done += 1
             try:
-                raw = load_mail_attachment_bytes(self.db.ensure(), fax["content_id"])
-                url = bytes_to_data_url(raw) if raw else None
-                if not url:
+                urls = load_pages(fax)
+                if not urls:
                     self.log.warning("Inbound fax Mail=%s has no readable image; skipped", mid)
                     self.store.fax_mark_done(mid)
                     continue
                 ok, err, body = self.cloud.push_fax({
                     "store_id": self.cfg.store_id, "mail_id": mid, "received": str(fax["received"]),
-                    "from": sender[:80], "page_images": [url],
+                    "from": sender[:80], "page_images": urls,
                     "agent": {"version": AGENT_CODE_VERSION, "hostname": socket.gethostname()},
                 })
             except Exception as exc:

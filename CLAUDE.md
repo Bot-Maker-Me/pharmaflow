@@ -31,6 +31,8 @@ Class/function/CLI/endpoint/route lists are in the auto-generated map at the bot
 - `api/sync-queue.js` agent -> cloud (header `x-api-key` = env `AGENT_API_KEY`): rows, heartbeat, shadow_result.
 - `api/agent-rx.js` fax OCR (Anthropic) merged with SQL fields; applies learned sig mappings (hit_count >= 2).
 - `api/agent-fax.js` inbound faxes (a fax already stored is never read again; re-reading old faxes is switched off to save Anthropic credit): agent reads Kroll Inbound Docs (dbo.Mail MessageType 19 + MailAttachment -> MailAttachmentContent, read-only), cloud OCR classifies prescription vs other, stored in `inbound_faxes`.
+  Every page is sent (all attachments, every TIFF/PDF page, max 8, `fax_page_urls`) and read in ONE OCR call; page 1 stays in `page_image_url`, all pages in `ocr.page_image_urls` (+ `page_count`, `pages_read`); `api/queue.js` signs them as `page_image_urls`. Faxes stored before that get their pages via `type: fax_pages` (pictures only, no OCR).
+  A fax DIN/brand Health Canada lists as no longer marketed (Lasix) is renamed to its generic (`renameToGeneric`: `drug_name` = Furosemide, `brand_on_fax` / `din_on_fax` kept, DIN cleared) so Kroll searches the patient's history for the generic; open faxes are upgraded in `upgradeDiscontinued` (clears `kroll_enrich` so the agent looks again).
 - `api/live.js` data for the Live page (header `x-access-token` = `APP_ACCESS_TOKEN` or `EXTRACT_ACCESS_TOKEN`).
 - `api/learn.js`, `server/learning.js` cloud-side learning. Tests: `pnpm test`.
 - Tables: agent_sync_queue, inbound_faxes, extraction_feedback, learned_mappings (see `supabase/migrations`).

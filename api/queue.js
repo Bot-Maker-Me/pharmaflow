@@ -19,25 +19,33 @@ function send(res, status, body) {
 }
 
 /** Replace stored private image paths with signed links that expire in 1 hour (bucket rx-images is private). */
+async function signOne(stored, supabaseUrl, key) {
+  if (typeof stored !== "string" || !stored.startsWith("private:")) return stored ?? null;
+  try {
+    const resp = await fetch(
+      `${supabaseUrl.replace(/\/$/, "")}/storage/v1/object/sign/rx-images/${stored.slice(8)}`,
+      {
+        method: "POST",
+        headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ expiresIn: 3600 }),
+      },
+    );
+    const data = resp.ok ? await resp.json() : null;
+    return data?.signedURL ? `${supabaseUrl.replace(/\/$/, "")}/storage/v1${data.signedURL}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Signed links for page 1 (page_image_url) and, for multi-page faxes, every page (page_image_urls, in order). */
 async function signImages(rows, supabaseUrl, key) {
   await Promise.all(
     rows.map(async (row) => {
-      const stored = row.page_image_url;
-      if (typeof stored !== "string" || !stored.startsWith("private:")) return;
-      try {
-        const resp = await fetch(
-          `${supabaseUrl.replace(/\/$/, "")}/storage/v1/object/sign/rx-images/${stored.slice(8)}`,
-          {
-            method: "POST",
-            headers: { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ expiresIn: 3600 }),
-          },
-        );
-        const data = resp.ok ? await resp.json() : null;
-        row.page_image_url = data?.signedURL ? `${supabaseUrl.replace(/\/$/, "")}/storage/v1${data.signedURL}` : null;
-      } catch {
-        row.page_image_url = null;
-      }
+      const pages = Array.isArray(row?.ocr?.page_image_urls) ? row.ocr.page_image_urls : [];
+      const [first, ...signed] = await Promise.all([signOne(row.page_image_url, supabaseUrl, key), ...pages.map((p) => signOne(p, supabaseUrl, key))]);
+      row.page_image_url = first;
+      row.page_image_urls = signed.length > 1 ? signed.filter(Boolean) : [];
+      if (row.ocr) delete row.ocr.page_image_urls;        // storage paths stay server-side
     }),
   );
   return rows;

@@ -257,3 +257,53 @@ export function genericWord(ingredientNames) {
   const first = (Array.isArray(ingredientNames) ? ingredientNames : [ingredientNames]).map((x) => String(x || "").toLowerCase()).find(Boolean) || "";
   return first.split(/[^a-z]+/).find((w) => w.length >= 4 && !NOISE.has(w)) || "";
 }
+
+/**
+ * A brand name with no DIN on the fax (often an old brand such as "Lasix"): Health Canada's products under that brand name,
+ * whether any is still marketed, and the generic ingredient. null when DPD has no product with that brand name.
+ * @returns {Promise<{generic: string, marketed: boolean, brand: string} | null>}
+ */
+export async function brandGeneric(drugName, fetchImpl = fetch) {
+  const term = searchTerm(drugName);
+  if (!term) return null;
+  const rows = await dpd(fetchImpl, "drugproduct", { brandname: term });
+  const hits = rows.filter((p) => p.drug_code && String(p.brand_name || "").toLowerCase().split(/[^a-z]+/).includes(term)).slice(0, 6);
+  if (!hits.length) return null;
+  const statuses = await Promise.all(hits.map((p) => dpd(fetchImpl, "status", { id: String(p.drug_code) })));
+  const marketed = statuses.some((st) => latestIsMarketed(st));
+  const ai = await dpd(fetchImpl, "activeingredient", { id: String(hits[0].drug_code) });
+  const brand = String(hits[0].brand_name || term);
+  if (ai.length !== 1) return { generic: "", marketed, brand };          // combination products keep their name
+  return { generic: genericWord([ai[0].ingredient_name]), marketed, brand };
+}
+
+/**
+ * Show and search a discontinued brand by its generic: "LASIX 20 MG TABLET" -> "Furosemide 20 MG TABLET". The fax's own
+ * name and DIN are kept (brand_on_fax / din_on_fax) for the review flags; the DIN is cleared so Kroll picks a current
+ * product (the patient's own first). Pure function, changes `med` in place.
+ */
+export function renameToGeneric(med, generic, brand) {
+  if (!med || !generic || med.brand_on_fax) return med;
+  const g = generic.charAt(0).toUpperCase() + generic.slice(1).toLowerCase();
+  const name = String(med.drug_name || "");
+  const words = String(brand || "").toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 3 && !NOISE.has(w));
+  let renamed = name;
+  let hit = false;
+  for (const w of words) {
+    const re = new RegExp(`\\b${w}\\b`, "i");
+    if (re.test(renamed)) {
+      renamed = renamed.replace(re, hit ? "" : g);
+      hit = true;
+    }
+  }
+  if (!hit) renamed = g;
+  med.brand_on_fax = name;
+  med.drug_name = renamed.replace(/\s{2,}/g, " ").trim();
+  med.generic_name = generic.toLowerCase();
+  const din = String(med.din || "").replace(/\D/g, "");
+  if (din) {
+    med.din_on_fax = din;
+    med.din = "";
+  }
+  return med;
+}

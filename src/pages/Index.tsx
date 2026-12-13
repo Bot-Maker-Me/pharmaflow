@@ -20,6 +20,9 @@ interface FaxMed {
   is_compound?: boolean;
   generic_name?: string;
   dpd_check?: { din: string; status: "match" | "mismatch" | "not_found"; notes: string[] };
+  /** Health Canada lists the fax's brand as no longer marketed: shown and searched as its generic; the fax's own name / DIN. */
+  brand_on_fax?: string;
+  din_on_fax?: string;
   sig_hint?: { to: string; hits: number };
   sig_learned?: { to: string; hits: number };
 }
@@ -41,6 +44,8 @@ interface FaxRow {
   doc_type?: string | null;
   summary?: string | null;
   page_image_url: string | null;
+  /** Signed links to every page of a multi-page fax (empty for one page). */
+  page_image_urls?: string[];
   status: "new" | "pushed" | "dismissed";
   pushed_at: string | null;
   learn_result: { found?: boolean; learned?: boolean } | null;
@@ -51,6 +56,8 @@ interface FaxRow {
       medications?: FaxMed[];
       overall_confidence?: number;
     }>;
+    page_count?: number;
+    pages_read?: number;
   } | null;
 }
 
@@ -254,12 +261,23 @@ export default function Intake() {
         is_compound: Boolean(m?.is_compound),
         source: "fax",
         page_image_url: fax.page_image_url || undefined,
+        page_image_urls: fax.page_image_urls?.length ? fax.page_image_urls : undefined,
         confidence: s?.overall_confidence,
         store_id: fax.store_id,
         fax_mail_id: fax.mail_id,
         fax_received: fax.received_label ?? undefined,
         fax_from: fax.from_label ?? undefined,
         extra_flags: [
+          ...((): string[] => {
+            const n = fax.ocr?.page_count ?? 1, read = fax.ocr?.pages_read ?? n;
+            const out: string[] = [];
+            if (n > 1 && read < n) out.push(`This fax has ${n} pages but only page 1 was read - check pages 2-${n} (page arrows above the fax) for more medications`);
+            else if (n > 1) out.push(`This fax has ${n} pages - all were read; use the page arrows above the fax to check each one`);
+            const others = (fax.ocr?.scripts ?? []).length - 1;
+            if (others > 0) out.push(`This fax has prescriptions for ${others + 1} patients - only the first is filled in here; enter the other ${others === 1 ? "patient" : `${others} patients`} from the fax pages`);
+            return out;
+          })(),
+          ...(s?.medications ?? []).flatMap((mx) => (mx?.brand_on_fax ? [`The fax says "${mx.brand_on_fax}"${mx.din_on_fax ? ` (DIN ${mx.din_on_fax})` : ""}, which Health Canada lists as no longer marketed - shown and searched as its generic "${mx.drug_name}"; check the product Kroll picks`] : [])),
           ...(useKroll && kp.status === "corrected" ? [`Name on the fax: "${faxName}". Kroll's patient with this date of birth is "${kp.first} ${kp.last}"${kp.dob_swapped ? " (date read with day and month swapped)" : ""}${kp.matched_by && kp.matched_by !== "dob" ? ` - found by ${kp.matched_by}` : ""} - check it is the same person`] : []),
           ...(kp?.status === "ambiguous" ? [`${kp.n_dob} Kroll patients share this date of birth (${(kp.candidates ?? []).map((c) => `${c.first} ${c.last}`).join(" / ")}). Best guess used: ${kp.first} ${kp.last} - check it in Kroll's patient list`] : []),
           ...(kp?.tie_broken ? [`Two Kroll patients fit this name and date of birth; chose ${kp.first} ${kp.last} (full name on the fax, or the one with recent prescriptions) - check it`] : []),
@@ -268,7 +286,10 @@ export default function Intake() {
           ...(fillDoc ? [`Doctor name on the fax ("${s?.prescriber?.name}") replaced by Kroll's "${fillDoc}", found by the clinic's phone / fax / address - check it`] : []),
           ...sigFlags("", m?.sig, ns0),
           ...(s?.medications ?? []).slice(1).flatMap((mx, i) => sigFlags(`${mx?.drug_name}: `, mx?.sig, normalizeSig(mx?.sig || "", { drug: mx?.drug_name, strength: mx?.strength, known: knownFor(i + 1) }))),
-          ...(s?.medications ?? []).flatMap((mx) => (mx?.dpd_check?.notes?.length ? [`${mx.drug_name || "Drug"}: Health Canada's drug database says ${mx.dpd_check.notes.join("; ")} - check the drug`] : [])),
+          ...(s?.medications ?? []).flatMap((mx) => {
+            const notes = (mx?.dpd_check?.notes ?? []).filter((t) => !(mx?.brand_on_fax && /no longer marketed/i.test(t)) && !(mx?.brand_on_fax && /^the fax says/i.test(t)));
+            return notes.length ? [`${mx?.brand_on_fax || mx?.drug_name || "Drug"}: Health Canada's drug database says ${notes.join("; ")} - check the drug`] : [];
+          }),
           ...(fillLic ? [`Licence ${fillLic} filled in from Kroll (Dr ${dr?.first} ${dr?.last}, found by name) - the fax had none`] : []),
           ...(fillDin ? [`DIN ${fillDin} taken from Kroll (${en?.drug?.reason})${faxDin ? `; replaces ${faxDin} read from the fax, which is not a Kroll product` : ""} - check it is the product you want`] : []),
           ...(dr?.status === "found" && dr.name_ok === false ? [`Licence on the fax belongs to Dr ${dr.first} ${dr.last} in Kroll, but the fax says "${s?.prescriber?.name}" - check the doctor`] : []),

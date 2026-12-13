@@ -57,6 +57,8 @@ export interface ManualScriptInput {
   drug_id?: string;
   store_id?: string;
   page_image_url?: string;
+  /** Every page of a multi-page fax, in order (page 1 first). */
+  page_image_urls?: string[];
   din_candidates?: DinCandidate[];
   din_source?: string;
   /** Overall OCR confidence 0..1 (faxes read by the agent). */
@@ -586,14 +588,15 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           : source === "fax"
             ? `Inbound fax · ${input.full_name}`
             : `Manual entry - ${input.full_name}`;
+      const pageUrls = input.page_image_urls && input.page_image_urls.length > 1 ? input.page_image_urls : [preview];
       const document: ProcessedDocument = {
         id: documentId,
         name: label,
         kind: "image",
         sizeBytes: 0,
-        pageCount: 1,
+        pageCount: pageUrls.length,
         addedAt: now,
-        pages: [{ pageNumber: 1, is_cover_page: false, is_prescription: true, imageUrl: preview }],
+        pages: pageUrls.map((url, i) => ({ pageNumber: i + 1, is_cover_page: false, is_prescription: i === 0, imageUrl: url })),
       };
       const script: Script = {
         id: scriptId,

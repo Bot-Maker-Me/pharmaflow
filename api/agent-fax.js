@@ -1,11 +1,11 @@
 /**
  * POST /api/agent-fax   (x-api-key = AGENT_API_KEY)
  * The Kroll agent sends a fax that just arrived in Kroll's "Inbound Docs" (before staff made a pending Rx).
- * body: { store_id, mail_id, received, from, page_images:[dataUrl], agent:{version,hostname} }
+ * body: { store_id, mail_id, received, from, page_images:[dataUrl, ...every page in order], agent:{version,hostname} }
  * One Anthropic call decides "is this a prescription?" and extracts the fields; the result is stored in
  * inbound_faxes (one row per store + mail_id). Non-prescriptions (ads, reports) are stored as "other".
  */
-import { compareToDpd, dinInfo, findDinCandidates, genericWord } from "../server/dpd.js";
+import { brandGeneric, compareToDpd, dinInfo, findDinCandidates, genericWord, renameToGeneric } from "../server/dpd.js";
 import { extractJson, keyMatches, parseDataUrl, sbHeaders, supabaseConfig, uploadPrivateImage } from "../server/agent-common.js";
 import { applySigLearning, bumpMapping, inferMappings, insertFeedback } from "../server/learning.js";
 import { sigFixIsSafe } from "../server/sig-safe.js";
@@ -21,25 +21,26 @@ function send(res, status, body) {
 
 const FAX_PROMPT = `You read one fax received by a Canadian pharmacy. Return JSON only (no markdown):
 {"doc_type":"prescription|refill_request|transfer|other","is_prescription":false,"summary":"max 12 words on what kind of fax this is, never any person names","scripts":[{"patient":{"full_name":"","dob":"YYYY-MM-DD","address":"street, city, postal code as printed","health_card_num":"","confidence":0.0},"prescriber":{"name":"","license_number":"","address":"clinic street, city, postal code from the letterhead","phone":"","fax":"","confidence":0.0},"medications":[{"drug_name":"","din":"","strength":"","quantity":0,"days_supply":0,"refills":0,"sig":"","is_compound":false,"confidence":0.0}],"overall_confidence":0.0}]}
-is_prescription is true only for a new prescription or a refill/renewal authorization for a patient. Advertisements, flyers, reports, cover sheets, lab results and anything without a prescription are doc_type "other" with scripts []. DIN is 8 digits. strength is the strength of ONE tablet/capsule/unit only (for example "60 mg", "125 mcg", "5/325 mg"); if the fax gives only a total dose or a dosing schedule (for example "375 mg at bedtime plus 100 mg in the afternoon") leave strength empty and put the schedule in sig. quantity is the number of units to dispense; when the fax gives the amount only as a length of time ("for 100 days", "1 year", "dispense for 100 days") leave quantity 0 and put the number of days in days_supply (1 year = 365, 1 month = 30, 1 week = 7), else days_supply 0. Empty strings when unreadable. Phone and fax are the prescriber clinic's own numbers from the letterhead or stamp, never the fax machine header line at the very top of the page. If the patient has no date of birth on the fax leave dob empty.`;
+is_prescription is true only for a new prescription or a refill/renewal authorization for a patient. Advertisements, flyers, reports, cover sheets, lab results and anything without a prescription are doc_type "other" with scripts []. DIN is 8 digits. strength is the strength of ONE tablet/capsule/unit only (for example "60 mg", "125 mcg", "5/325 mg"); if the fax gives only a total dose or a dosing schedule (for example "375 mg at bedtime plus 100 mg in the afternoon") leave strength empty and put the schedule in sig. quantity is the number of units to dispense; when the fax gives the amount only as a length of time ("for 100 days", "1 year", "dispense for 100 days") leave quantity 0 and put the number of days in days_supply (1 year = 365, 1 month = 30, 1 week = 7), else days_supply 0. Empty strings when unreadable. Phone and fax are the prescriber clinic's own numbers from the letterhead or stamp, never the fax machine header line at the very top of the page. If the patient has no date of birth on the fax leave dob empty. The fax can have several pages (the images, in order): read EVERY page. One script per patient: a patient's medications listed over several pages all go in that patient's one script; a different patient is a separate script. Cover sheets and blank pages add nothing.`;
 
-async function readFax(dataUrl) {
+async function readFax(dataUrls) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return { error: "ANTHROPIC_API_KEY not set" };
-  const parsed = parseDataUrl(dataUrl);
-  if (!parsed) return { error: "invalid image data URL" };
+  const list = (Array.isArray(dataUrls) ? dataUrls : [dataUrls]).map(parseDataUrl).filter(Boolean).slice(0, 8);
+  if (!list.length) return { error: "invalid image data URL" };
+  const pages = list.flatMap((p, i) => [
+    ...(list.length > 1 ? [{ type: "text", text: `Page ${i + 1} of ${list.length}` }] : []),
+    { type: "image", source: { type: "base64", media_type: p.media_type, data: p.data } },
+  ]);
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
       model: MODEL,
-      max_tokens: 2048,
+      max_tokens: list.length > 1 ? 4096 : 2048,
       messages: [{
         role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: parsed.media_type, data: parsed.data } },
-          { type: "text", text: FAX_PROMPT },
-        ],
+        content: [...pages, { type: "text", text: FAX_PROMPT }],
       }],
     }),
   });
@@ -67,6 +68,9 @@ async function attachDpdChecks(script) {
       const { status, notes } = compareToDpd(med, info);
       const generic = genericWord((info.ingredients || []).map((i) => i.name));
       if (info.found && generic) med.generic_name = generic;
+      // A brand Health Canada lists as no longer marketed (Lasix): the pharmacy dispenses the generic (furosemide), so show
+      // and search the generic and drop the old DIN; Kroll then picks the patient's own furosemide, else the usual one.
+      if (info.found && info.marketed === false && generic && (info.ingredients || []).length === 1) renameToGeneric(med, generic, info.brand);
       med.dpd_check = {
         din: info.din, status, notes,
         official: info.found ? { brand: info.brand, ingredient: (info.ingredients || []).map((i) => i.name).join(" + "), strength: (info.ingredients || []).map((i) => `${i.strength} ${i.unit}`.trim()).join(" + "), form: info.form, marketed: info.marketed } : null,
@@ -79,6 +83,14 @@ async function attachDpdChecks(script) {
     const found = await race(findDinCandidates({ drug_name: med.drug_name, strength: med.strength }));
     const generics = new Set((found?.candidates || []).map((c) => genericWord(String(c.ingredient || "").split(" + "))).filter(Boolean));
     if (generics.size === 1) med.generic_name = [...generics][0];
+    // The brand itself has no marketed product any more (Lasix): DPD's old product says which generic it was.
+    const brandTerm = String(med.drug_name).toLowerCase();
+    if (med.generic_name && brandTerm.includes(med.generic_name)) return;     // the fax already names the generic
+    const brandLive = (found?.candidates || []).some((c) => brandTerm.includes(String(c.brand || "").toLowerCase().split(/[^a-z]+/)[0] || "\u0000"));
+    if (!brandLive) {
+      const old = await race(brandGeneric(med.drug_name));
+      if (old?.generic && !old.marketed && !brandTerm.includes(old.generic)) renameToGeneric(med, old.generic, old.brand);
+    }
   }));
 }
 
@@ -223,6 +235,56 @@ async function rereadOne(cfg, storeId) {
   }
 }
 
+/**
+ * Open faxes read before discontinued brands were switched to their generic: rename from the stored Health Canada check
+ * (no AI, no DPD call) and clear the Kroll lookups so the agent searches the patient's history for the generic.
+ */
+async function upgradeDiscontinued(cfg, storeId) {
+  try {
+    const q = new URLSearchParams({ store_id: `eq.${storeId}`, is_prescription: "eq.true", status: "eq.new", select: "mail_id,ocr", order: "mail_id.desc", limit: "100" });
+    const r = await fetch(`${cfg.url}/rest/v1/inbound_faxes?${q}`, { headers: sbHeaders(cfg.key) });
+    if (!r.ok) return;
+    for (const row of await r.json()) {
+      let changed = false;
+      for (const sc of row?.ocr?.scripts || []) {
+        for (const med of sc?.medications || []) {
+          const off = med?.dpd_check?.official;
+          if (med?.brand_on_fax || !off || off.marketed !== false || !med.generic_name || String(off.ingredient || "").includes("+")) continue;
+          renameToGeneric(med, med.generic_name, off.brand);
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      await fetch(`${cfg.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=eq.${row.mail_id}`, {
+        method: "PATCH", headers: sbHeaders(cfg.key, { Prefer: "return=minimal" }), body: JSON.stringify({ ocr: row.ocr, kroll_enrich: null }),
+      });
+    }
+  } catch (e) {
+    console.warn("[agent-fax] discontinued upgrade failed", String(e?.message || e).slice(0, 120));
+  }
+}
+
+/** POST {type:"fax_pages", mail_id, page_count, page_images:[page 2, 3, ...]} -> keep every page of a fax already read (no OCR). */
+async function handleFaxPages(body, res, cfg) {
+  const mailId = Number(body.mail_id);
+  if (!Number.isSafeInteger(mailId) || mailId <= 0 || !cfg) return send(res, 400, { error: "mail_id required" });
+  const storeId = String(body.store_id || "default").slice(0, 64);
+  const where = `store_id=eq.${encodeURIComponent(storeId)}&mail_id=eq.${mailId}`;
+  const r = await fetch(`${cfg.url}/rest/v1/inbound_faxes?${where}&select=ocr,page_image_url&limit=1`, { headers: sbHeaders(cfg.key) });
+  const row = r.ok ? (await r.json())[0] : null;
+  if (!row?.ocr) return send(res, 404, { error: "fax not stored" });
+  const images = Array.isArray(body.page_images) ? body.page_images.filter(Boolean).slice(0, 7) : [];
+  const more = await Promise.all(images.map((img, i) => uploadPrivateImage(cfg, `${storeId}/fax-${mailId}-p${i + 2}.jpg`, img)));
+  const count = Math.max(1, Math.min(8, Number(body.page_count) || 1));
+  row.ocr.page_count = count;
+  row.ocr.pages_read = row.ocr.pages_read || 1;          // the stored reading saw page 1 only
+  row.ocr.page_image_urls = [row.page_image_url, ...more].filter(Boolean);
+  const upd = await fetch(`${cfg.url}/rest/v1/inbound_faxes?${where}`, {
+    method: "PATCH", headers: sbHeaders(cfg.key, { Prefer: "return=minimal" }), body: JSON.stringify({ ocr: row.ocr }),
+  });
+  return send(res, upd.ok ? 200 : 502, { ok: upd.ok, pages: row.ocr.page_image_urls.length });
+}
+
 /** GET ?unresolved=N&store_id= -> new prescription faxes whose Kroll patient was not looked up yet (agent-only). */
 async function listUnresolved(req, res, cfg) {
   const q = new URL(req.url, "http://x").searchParams;
@@ -230,6 +292,7 @@ async function listUnresolved(req, res, cfg) {
   const n = Math.min(20, Math.max(1, Number(q.get("unresolved")) || 10));
   if (!cfg) return send(res, 200, { ok: true, items: [] });
   // rereadOne(cfg, storeId) is switched off: re-reading old faxes cost credit; new faxes already carry address/phone/fax.
+  await upgradeDiscontinued(cfg, storeId);
   const params = new URLSearchParams({
     store_id: `eq.${storeId}`, is_prescription: "eq.true", status: "eq.new", kroll_enrich: "is.null",
     select: "mail_id,ocr", order: "mail_id.desc", limit: String(n),
@@ -244,8 +307,11 @@ async function listHave(req, res, cfg) {
   const storeId = String(q.get("store_id") || "default").slice(0, 64);
   const ids = String(q.get("have") || "").split(",").map(Number).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 200);
   if (!cfg || !ids.length) return send(res, 200, { ok: true, have: [] });
-  const resp = await fetch(`${cfg.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=in.(${ids.join(",")})&select=mail_id`, { headers: sbHeaders(cfg.key) });
-  return send(res, resp.ok ? 200 : 502, { ok: resp.ok, have: resp.ok ? (await resp.json()).map((r) => r.mail_id) : [] });
+  const resp = await fetch(`${cfg.url}/rest/v1/inbound_faxes?store_id=eq.${encodeURIComponent(storeId)}&mail_id=in.(${ids.join(",")})&select=mail_id,is_prescription,status,page_count:ocr->page_count`, { headers: sbHeaders(cfg.key) });
+  const rows = resp.ok ? await resp.json() : [];
+  // Open prescriptions stored before every page was kept: the agent uploads their pages (pictures only, no AI cost).
+  const needPages = rows.filter((r) => r.is_prescription && r.status === "new" && r.page_count == null).map((r) => r.mail_id);
+  return send(res, resp.ok ? 200 : 502, { ok: resp.ok, have: rows.map((r) => r.mail_id), need_pages: needPages });
 }
 
 /** GET ?open_faxes=1&store_id= -> pending prescription faxes with Kroll patient id and, per medication, every DIN that would count as "filled" (agent-only). */
@@ -419,9 +485,11 @@ export default async function handler(req, res) {
   if (body?.type === "kroll_filled") return handleKrollFilled(body, res, supabaseConfig());
   if (body?.type === "kroll_pending") return handleKrollPending(body, res, supabaseConfig());
   if (body?.type === "fax_result") return handleFaxResult(body, res, supabaseConfig());
+  if (body?.type === "fax_pages") return handleFaxPages(body, res, supabaseConfig());
   const mailId = Number(body?.mail_id);
   if (!Number.isSafeInteger(mailId) || mailId <= 0) return send(res, 400, { error: "mail_id required" });
-  const image = Array.isArray(body.page_images) ? body.page_images.find(Boolean) : null;
+  const images = Array.isArray(body.page_images) ? body.page_images.filter(Boolean).slice(0, 8) : [];
+  const image = images[0];
   if (!image) return send(res, 400, { error: "page_images[0] required" });
   const storeId = String(body.store_id || "default").slice(0, 64);
 
@@ -434,7 +502,7 @@ export default async function handler(req, res) {
       if (row0) return send(res, 200, { ok: true, stored: true, already: true, mail_id: mailId, doc_type: row0.doc_type, is_prescription: row0.is_prescription });
     }
   }
-  const { result, error } = await readFax(image);
+  const { result, error } = await readFax(images);
   if (error) {
     console.error(`[agent-fax] OCR failed for mail ${mailId}: ${String(error).slice(0, 300)}`);
     return send(res, 200, { ok: false, ocr_error: error });
@@ -444,9 +512,10 @@ export default async function handler(req, res) {
   const isRx = result.is_prescription === true && scripts.length > 0;
   const cfg = supabaseConfig();
   if (isRx && cfg) applyLearnedSig(scripts[0], await loadSigMappings(cfg, storeId));
-  if (isRx) await attachDpdChecks(scripts[0]).catch((e) => console.error("[agent-fax] DPD check failed:", String(e).slice(0, 200)));
+  if (isRx) await Promise.all(scripts.slice(0, 4).map((sc) => attachDpdChecks(sc).catch((e) => console.error("[agent-fax] DPD check failed:", String(e).slice(0, 200)))));
   if (!cfg) return send(res, 202, { ok: true, stored: false, doc_type: result.doc_type || "other", is_prescription: isRx });
   const imageUrl = isRx ? await uploadPrivateImage(cfg, `${storeId}/fax-${mailId}.jpg`, image) : null;   // keep images only for prescriptions
+  const more = isRx ? await Promise.all(images.slice(1).map((img, i) => uploadPrivateImage(cfg, `${storeId}/fax-${mailId}-p${i + 2}.jpg`, img))) : [];
   const row = {
     store_id: storeId,
     mail_id: mailId,
@@ -456,7 +525,7 @@ export default async function handler(req, res) {
     is_prescription: isRx,
     // The Live page shows no patient names: drop summaries that mention a patient/person title.
     summary: result.summary && !/\b(patient|mr|mrs|ms|miss|dr)\b\.?/i.test(String(result.summary)) ? String(result.summary).slice(0, 160) : null,
-    ocr: isRx ? { scripts } : null,
+    ocr: isRx ? { scripts, page_count: images.length, pages_read: images.length, page_image_urls: [imageUrl, ...more].filter(Boolean) } : null,
     page_image_url: imageUrl,
   };
   const resp = await fetch(`${cfg.url}/rest/v1/inbound_faxes?on_conflict=store_id,mail_id`, {
