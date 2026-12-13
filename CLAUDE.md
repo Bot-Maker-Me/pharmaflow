@@ -7,6 +7,7 @@ Fax prescription intake for Canadian pharmacies using Kroll (SQL Server, no publ
 Three parts:
 1. **`helper/flow.py`** - the ONE server-PC file (Python, ~2500 lines). Polls Kroll SQL, reads fax images, talks to the cloud, learns from staff.
 2. **`helper/workstation_helper.py`** - keystroke helper on a workstation (types into Kroll after staff verify). Not used in SHADOW mode. Kroll entry is guided: `KrollGuidedDialog` calls `/autofill` with `step` = patient|doctor|drug|sig|qty (Rx Dropoff Form); staff pick the drug/Y themselves.
+   Open-fax (`kroll_driver.open_fax_as_prescription`): Kroll's highlight, preview and F2 target can disagree, so after F2 the Sort Pages window's Date is compared with the fax row; a different fax is closed unprocessed (`close_sort_window`) and selected again with the keyboard (`select_row_keys`), then it stops. Doctor step: untick Kroll's 'Advanced' search and type `#<licence>` in the main box (Kroll's licence syntax), bare licence as fallback.
 3. **Web app** - React + Vite + Tailwind + shadcn (`src/`), Vercel serverless functions (`api/`), Supabase (`supabase/migrations`).
 
 ## Hard rules

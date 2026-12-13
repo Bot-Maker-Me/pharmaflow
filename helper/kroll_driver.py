@@ -28,9 +28,9 @@ STEP_TIMEOUT = 12.0
 
 # ---------- pure helpers (tested without Kroll) ----------
 def parse_kroll_dt(text: str) -> Optional[dt.datetime]:
-    """'27/11/2026 7:22:42 PM', '27/11/2026 19:22' or '2026-11-27 19:22:42' -> datetime (seconds optional)."""
+    """'27/11/2026 7:22:42 PM', '27/11/2026 19:22', '2026-11-27 19:22:42' or '2026/11/27 19:22' (Sort Pages) -> datetime."""
     t = (text or "").strip()
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$", t)
+    m = re.match(r"^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$", t)
     if m:
         y, mo, d, h, mi, s = (int(x or 0) for x in m.groups())
         return dt.datetime(y, mo, d, h, mi, s)
@@ -290,6 +290,55 @@ def f_key_enabled(key: str) -> Optional[bool]:
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+def doctor_search_ready() -> bool:
+    """Kroll's doctor search (F7): untick 'Advanced' (with it ticked the typing lands in the Address box and nothing is
+    found) and put the cursor in the main '[Last, First] [.Code] OR [Phone]' box. False = the box was not found."""
+    try:
+        for w in kroll_windows():
+            label, adv = None, None
+            for c in _walk(w):
+                try:
+                    txt = (c.window_text() or c.element_info.name or "").strip()
+                except Exception:  # noqa: BLE001
+                    continue
+                if label is None and txt.lower().startswith("[last, first]"):
+                    label = c
+                if adv is None and txt.lower() == "advanced" and (c.element_info.control_type or "") == "CheckBox":
+                    adv = c
+            if label is None:
+                continue
+            if adv is not None:
+                try:
+                    if adv.get_toggle_state() == 1:
+                        adv.toggle()
+                        time.sleep(0.5)
+                except Exception:  # noqa: BLE001
+                    try:
+                        adv.click_input()
+                        time.sleep(0.5)
+                    except Exception:  # noqa: BLE001
+                        pass
+            lr = label.rectangle()
+            best = None
+            for c in _walk(w):
+                try:
+                    if (c.element_info.control_type or "") != "Edit" or not c.is_visible():
+                        continue
+                    r = c.rectangle()
+                except Exception:  # noqa: BLE001
+                    continue
+                if lr.bottom - 6 <= r.top <= lr.bottom + 45 and abs(r.left - lr.left) <= 60 and r.width() > 40:
+                    if best is None or r.top < best.rectangle().top:
+                        best = c
+            if best is not None:
+                best.click_input()
+                time.sleep(0.3)
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
 
 
 def click_text(label: str) -> bool:
@@ -571,7 +620,13 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         _focus_main()
     except Exception:  # noqa: BLE001
         pass
-    time.sleep(0.4)
+    time.sleep(1.0)                                              # Kroll can refresh the list when it comes to the front
+    fresh = read_fax_rows()
+    fresh = [fresh[i] for i in sorted(range(len(fresh)), key=lambda i: fresh[i]["ctrl"].rectangle().top)]
+    j = next((i for i, r in enumerate(fresh) if same(r, row)), None)
+    if j is not None:
+        rows, idx = fresh, j
+    grid = fax_grid() or grid
 
     g, rc = grid.rectangle(), rows[idx]["ctrl"].rectangle()
     if rc.top < g.top - 2 or rc.bottom > g.bottom + 2 or rc.height() < 6:
@@ -595,14 +650,90 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         send_keys(back)                                          # back to our row: Kroll must load it now
         got = _wait_preview(grid, mid, 10.0)
         marked = highlighted_rows(rows)
-        hdr_ok = header_is(row) if selected_header() else None   # only when Kroll exposes the header text
-        if got is not None and marked in ([idx], []) and hdr_ok is not False:
-            log(f"row {idx + 1} of {len(rows)} loaded (attempt {attempt}, preview changed, highlight {marked or 'unreadable'})")
+        # Kroll's highlight can lag and its header text may not be readable, so these only decide together: the preview
+        # changed back to a fax, or the highlight is on our row. The real check comes after F2 (the Sort Pages date).
+        if (got is not None and marked in ([idx], [])) or marked == [idx]:
+            log(f"row {idx + 1} of {len(rows)} selected (attempt {attempt}, preview changed: {got is not None}, highlight {marked or 'unreadable'})")
             return True
-        log(f"attempt {attempt}: row {idx + 1} not loaded (preview changed: {got is not None}, highlight {marked}, header ok: {hdr_ok})")
+        log(f"attempt {attempt}: row {idx + 1} not selected (preview changed: {got is not None}, highlight {marked})")
     LAST_SELECT_NOTE = (" Kroll did not load this fax in its preview, so F2 would have opened a different fax. Nothing was opened. "
                         "Click the fax in Kroll yourself, wait for its picture to show, then press Do it again.")
     return False
+
+
+def select_row_keys(row: Dict[str, Any], log=print) -> bool:
+    """Select a row with the keyboard only (Ctrl+Home, then Down): moves Kroll's own current record, which is what F2 opens."""
+    from pywinauto import mouse
+    from pywinauto.keyboard import send_keys
+    rows = read_fax_rows()
+    rows = [rows[i] for i in sorted(range(len(rows)), key=lambda i: rows[i]["ctrl"].rectangle().top)]
+    idx = next((i for i, r in enumerate(rows) if r["date"] == row["date"] and r["desc"] == row["desc"]), None)
+    grid = fax_grid()
+    if idx is None or grid is None:
+        return False
+    try:
+        rc = rows[0]["ctrl"].rectangle()
+        mouse.click(button="left", coords=(rc.left + min(60, max(rc.width() // 4, 10)), (rc.top + rc.bottom) // 2))
+    except Exception:  # noqa: BLE001
+        _focus_main()
+    time.sleep(1.0)
+    send_keys("^{HOME}")
+    time.sleep(1.0)
+    for _ in range(idx):
+        send_keys("{DOWN}")
+        time.sleep(0.35)
+    time.sleep(2.0)                                               # let Kroll load the fax under the cursor
+    log(f"row {idx + 1} of {len(rows)} selected with the keyboard")
+    return True
+
+
+def _texts_of(ctrl: Any) -> List[str]:
+    out: List[str] = []
+    for c in _walk(ctrl):
+        for get in (lambda: c.window_text(), lambda: c.element_info.name, lambda: c.iface_value.CurrentValue):
+            try:
+                v = (get() or "").strip()
+            except Exception:  # noqa: BLE001
+                continue
+            if v and v not in out:
+                out.append(v)
+    return out
+
+
+def sort_window_date() -> Optional[dt.datetime]:
+    """The 'Date' Kroll shows in the Sort Pages window = when the fax that F2 opened arrived. None = not readable."""
+    sw = find(class_name=SORT_CLASS)
+    if sw is None:
+        return None
+    for t in _texts_of(sw):
+        got = parse_kroll_dt(t)
+        if got:
+            return got
+        m = re.search(r"\d{4}[-/]\d{2}[-/]\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp][Mm])?", t)
+        if m and parse_kroll_dt(m.group(0)):
+            return parse_kroll_dt(m.group(0))
+    return None
+
+
+def close_sort_window(log=print) -> bool:
+    """Close the Sort Pages window WITHOUT processing (the window's own close, like the X): the fax stays Pending."""
+    sw = find(class_name=SORT_CLASS)
+    if sw is None:
+        return True
+    try:
+        sw.close()
+    except Exception as exc:  # noqa: BLE001
+        log(f"could not close the Sort Pages window: {exc}")
+        return False
+    end = time.monotonic() + 6.0
+    while time.monotonic() < end:
+        time.sleep(0.4)
+        if find(class_name=SORT_CLASS) is None:
+            return True
+    return False
+
+
+LAST_OPEN_NOTE = ""
 
 
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
@@ -612,15 +743,40 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
     def fail(step: str, why: str) -> Dict[str, Any]:
         return {"ok": False, "step": step, "error": why}
 
+    global LAST_OPEN_NOTE
+    LAST_OPEN_NOTE = ""
     _dpi_aware()
-    log("1/5 selecting the fax in Inbound Docs")
-    if not select_row(row, log):
-        return fail("select", "could not select the right fax (nothing was opened)." + LAST_SELECT_NOTE)
+    want = parse_kroll_dt(row.get("date", ""))
+    for attempt in (1, 2):
+        log(f"1/5 selecting the fax in Inbound Docs (attempt {attempt})")
+        picked = select_row(row, log) if attempt == 1 else select_row_keys(row, log)
+        if not picked:
+            if attempt == 1:
+                continue
+            return fail("select", "could not select the right fax (nothing was opened)." + LAST_SELECT_NOTE)
 
-    log("2/5 pressing F2")
-    send_keys("{F2}")
-    if wait_for(class_name=SORT_CLASS) is None:
-        return fail("F2", "the sort-pages window did not open")
+        log("2/5 pressing F2")
+        send_keys("{F2}")
+        if wait_for(class_name=SORT_CLASS) is None:
+            return fail("F2", "the sort-pages window did not open")
+        # Kroll's F2 does not always open the row on screen (it opened the last fax while another was shown): the Sort
+        # Pages window says which fax it really is. A different fax is closed unprocessed and the fax selected again.
+        got = sort_window_date()
+        if got is None:
+            LAST_OPEN_NOTE = " Could not read the fax date in Kroll's Sort Pages window: check the fax shown is the right one."
+            log("Sort Pages date not readable: not verified")
+            break
+        if want is None or abs((got - want).total_seconds()) <= 180:
+            log(f"Sort Pages shows the fax from {got:%Y-%m-%d %H:%M}: the right fax")
+            break
+        log(f"F2 opened the fax from {got:%Y-%m-%d %H:%M}, not {row.get('date')}: closing it unprocessed")
+        if not close_sort_window(log):
+            return fail("F2", f"Kroll opened a different fax (received {got:%Y-%m-%d %H:%M}). Nothing was processed: close Kroll's "
+                              "Sort Pages window yourself (the X), then press Do it again.")
+        time.sleep(1.0)
+        if attempt == 2:
+            return fail("F2", f"Kroll kept opening a different fax (received {got:%Y-%m-%d %H:%M}) and it was closed unprocessed. "
+                              "Click the fax in Kroll yourself, press F2 there, then use the steps below.")
 
     log("3/5 choosing 'Use to process prescription(s)'")
     combo = wait_for(DEST_ID, timeout=3)

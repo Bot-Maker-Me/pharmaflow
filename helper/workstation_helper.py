@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.27"
+VERSION = "1.5.28"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -532,28 +532,37 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         except Exception:  # noqa: BLE001 - reading the screen is optional
             pass
     if step == "doctor":
+        lic = re.sub(r"[^0-9A-Za-z]", "", str(data["prescriber_license"]))
         t.press("f7")
         if not SETTINGS.dry_run:
             time.sleep(1.2)                       # the doctor search needs a moment to open before it takes typing
-        t.paste(data["prescriber_license"])
-        if not SETTINGS.dry_run:
-            time.sleep(0.4)
-        t.press("enter")
-        if not SETTINGS.dry_run:
-            time.sleep(1.2)
         n = None
         try:
             import kroll_driver
-            n = kroll_driver.patient_hits()        # same "N Records Found" counter on the doctor list
-            if not n and not SETTINGS.dry_run:     # nothing listed (box still empty / typed too early): once more
-                t.hotkey("ctrl", "a")
-                t.paste(data["prescriber_license"])
-                time.sleep(0.4)
-                t.press("enter")
-                time.sleep(1.2)
-                n = kroll_driver.patient_hits()
         except Exception:  # noqa: BLE001
-            pass
+            kroll_driver = None
+        # Kroll's own rule (tooltip on the doctor search): a licence is typed as "#<licence>" in the main box. With
+        # "Advanced" ticked the typing went into the Address box and nothing was found, so untick it first.
+        for text in ("#" + lic, lic):
+            if kroll_driver is not None and not SETTINGS.dry_run:
+                try:
+                    kroll_driver.doctor_search_ready()
+                except Exception:  # noqa: BLE001
+                    pass
+            t.hotkey("ctrl", "a")
+            t.paste(text)
+            if not SETTINGS.dry_run:
+                time.sleep(0.4)
+            t.press("enter")
+            if SETTINGS.dry_run:
+                break
+            time.sleep(1.5)
+            try:
+                n = kroll_driver.patient_hits() if kroll_driver is not None else None   # same "N Records Found" counter
+            except Exception:  # noqa: BLE001
+                n = None
+            if n:
+                break
         if n is not None and n > 1:
             return (f"!Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
                     "Pick the right one (the fuller name and address) and press Enter.")
@@ -799,6 +808,8 @@ def kroll_open_fax():
         res = kroll_driver.open_fax_as_prescription(row, log=lambda t: log.info("open-fax: %s", t))
         if not res["ok"]:
             return jsonify({"status": "error", "message": f"{res['step']}: {res['error']}"}), 409
+        if getattr(kroll_driver, "LAST_OPEN_NOTE", ""):
+            return jsonify({"status": "ok", "message": "Rx Dropoff Form is open." + kroll_driver.LAST_OPEN_NOTE})
         if m.get("tie"):
             return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. {m['tie']} faxes from this sender arrived in the same minute: "
                                                        "check that the fax shown in Kroll is for this patient."})
