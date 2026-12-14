@@ -6,8 +6,12 @@
  * this version of the site (helper/flow.py in the repo), but only when it differs from the agent's copy,
  * is not older, and updates are not paused for that store. So: push to main = every pharmacy updates itself.
  *
+ * Several files: the agent also sends mods=<name:sha,...> (its other .py files) and gets `modules` for the files in
+ * AGENT_MODULES that differ, so flow.py can be split into modules later. Agents that send no `mods` get exactly the old
+ * single-file answer (never an endless update loop on an old agent).
+ *
  * Workstation helper: GET /api/agent-update?app=helper&shas=<name:sha,name:sha>&version=<v>  (no key: the workstation PCs hold no
- * secret, and the two files served contain none). Answers with the files that differ. Pause with env HELPER_UPDATE_PAUSED=all.
+ * secret, and the files served contain none). Answers with the files in HELPER_FILES that differ. Pause: HELPER_UPDATE_PAUSED=all.
  *
  * Env (optional): AGENT_UPDATE_PAUSED = "all" or comma-separated store ids that must NOT update
  *                 AGENT_UPDATE_ONLY   = comma-separated store ids; when set, only these update (pilot ring)
@@ -41,19 +45,22 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
-const HELPER_FILES = ["workstation_helper.py", "kroll_driver.py"];
+const HELPER_FILES = ["workstation_helper.py", "kroll_driver.py"];   // add a new helper module here when one is split out
+const AGENT_MODULES = [];                                              // the same for the agent (flow.py is still one file)
+const shasOf = (v) => Object.fromEntries(String(v || "").split(",").map((x) => x.split(":")).filter((x) => x.length === 2));
+const fileOf = (name) => {
+  const buf = readFileSync(path.join(process.cwd(), "helper", name));
+  return { name, buf, sha: createHash("sha256").update(buf).digest("hex") };
+};
 const helperVer = (text) => (String(text).match(/^VERSION\s*=\s*"([\d.]+)"/m) || [])[1] || "0";
 
 function helperUpdate(req, res) {
   if (list(process.env.HELPER_UPDATE_PAUSED).includes("all")) return send(res, 200, { update: false, paused: true });
-  const files = HELPER_FILES.map((name) => {
-    const buf = readFileSync(path.join(process.cwd(), "helper", name));
-    return { name, buf, sha: createHash("sha256").update(buf).digest("hex") };
-  });
+  const files = HELPER_FILES.map(fileOf);
   const latest = helperVer(files[0].buf.toString("utf8"));
   const q = req.query || {};
   if (cmpVersion(latest, String(q.version || "0")) < 0) return send(res, 200, { update: false, older: true, latest });
-  const have = Object.fromEntries(String(q.shas || "").split(",").map((x) => x.split(":")).filter((x) => x.length === 2));
+  const have = shasOf(q.shas);
   const changed = files.filter((f) => have[f.name] !== f.sha);
   if (!changed.length) return send(res, 200, { update: false, latest });
   return send(res, 200, {
@@ -87,8 +94,14 @@ export default async function handler(req, res) {
   if (paused.includes("all") || paused.includes(store)) return send(res, 200, { update: false, paused: true, latest, sha });
   if (only.length && !only.includes(store)) return send(res, 200, { update: false, ring: "later", latest, sha });
 
-  const mySha = String(q.sha || "").toLowerCase();
-  if (mySha === sha) return send(res, 200, { update: false, latest, sha });
+  const flowChanged = String(q.sha || "").toLowerCase() !== sha;
+  const haveMods = shasOf(q.mods);
+  const modules = "mods" in q ? AGENT_MODULES.map(fileOf).filter((m) => haveMods[m.name] !== m.sha) : [];
+  if (!flowChanged && !modules.length) return send(res, 200, { update: false, latest, sha });
   if (cmpVersion(latest, String(q.version || "0")) < 0) return send(res, 200, { update: false, older: true, latest, sha });
-  return send(res, 200, { update: true, latest, sha, size: buf.length, content_b64: buf.toString("base64") });
+  return send(res, 200, {
+    update: true, latest, sha, size: buf.length,
+    ...(flowChanged ? { content_b64: buf.toString("base64") } : {}),
+    modules: modules.map((m) => ({ name: m.name, sha: m.sha, content_b64: m.buf.toString("base64") })),
+  });
 }

@@ -92,3 +92,9 @@ class Validation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateNames(unittest.TestCase):
+    def test_only_plain_module_names_are_accepted(self):
+        ok = [n for n in ("kroll_driver.py", "fax_open.py", "../x.py", "a.prev.py", "a.new.py", "X.py", "c:\\x.py") if w.MODULE_NAME.match(n)]
+        self.assertEqual(ok, ["kroll_driver.py", "fax_open.py"])

@@ -77,7 +77,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.21"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.22"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -2508,13 +2508,24 @@ def _ver_tuple(v: str) -> Tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4]) or (0,)
 
 
+MODULE_NAME = re.compile(r"^[a-z][a-z0-9_]*\.py$")     # a plain module file name (never a path, never *.new.py / *.prev.py)
+
+
+def local_module_shas(folder: Path, skip: str = "flow.py") -> str:
+    """'name:sha256,...' for the other .py files next to this one, so the cloud can send only what changed."""
+    return ",".join(f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}" for p in sorted(folder.glob("*.py"))
+                    if MODULE_NAME.match(p.name) and p.name != skip)
+
+
 def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> bool:
-    """Ask the cloud for a newer flow.py. If there is one: verify it, test-start it, swap it in. True = restart needed."""
+    """Ask the cloud for a newer flow.py (and changed modules). Verify, test-start, swap in. True = restart needed.
+    Modules are written before the self-check (the new flow.py imports them) and put back if anything fails."""
     me = Path(__file__).resolve()
     mine = me.read_bytes()
     try:
         resp = cloud.session.get(cloud._sibling("agent-update"), timeout=60,
-                                 params={"sha": hashlib.sha256(mine).hexdigest(), "version": AGENT_CODE_VERSION, "store_id": cfg.store_id})
+                                 params={"sha": hashlib.sha256(mine).hexdigest(), "version": AGENT_CODE_VERSION, "store_id": cfg.store_id,
+                                         "mods": local_module_shas(BASE_DIR)})
     except requests.RequestException as exc:
         log.info("Update check skipped (cloud unreachable): %s", exc)
         return False
@@ -2524,7 +2535,14 @@ def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> 
     data = resp.json()
     if not data.get("update"):
         return False
-    new = base64.b64decode(data.get("content_b64") or "")
+    modules = []
+    for m in data.get("modules") or []:
+        name, raw = str(m.get("name") or ""), base64.b64decode(m.get("content_b64") or "")
+        if not MODULE_NAME.match(name) or name == "flow.py" or hashlib.sha256(raw).hexdigest() != m.get("sha"):
+            log.warning("Update rejected: damaged module %s", name)
+            return False
+        modules.append((name, raw))
+    new = base64.b64decode(data["content_b64"]) if data.get("content_b64") else mine     # modules only: same flow.py
     if hashlib.sha256(new).hexdigest() != data.get("sha") or len(new) < 50_000 or b"AGENT_CODE_VERSION" not in new:
         log.warning("Update rejected: the download is damaged (checksum/size mismatch)")
         return False
@@ -2534,7 +2552,17 @@ def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> 
         return False
     staged = BASE_DIR / "flow.new.py"
     staged.write_bytes(new)
+    backed_up, created = [], []
     try:
+        for name, raw in modules:                             # in place before the self-check: the new code imports them
+            target = BASE_DIR / name
+            if target.exists():
+                (BASE_DIR / (name[:-3] + ".prev.py")).write_bytes(target.read_bytes())
+                backed_up.append(name)
+            else:
+                created.append(name)
+            target.write_bytes(raw)
+            py_compile.compile(str(target), doraise=True)
         py_compile.compile(str(staged), doraise=True)
         chk = subprocess.run([sys.executable, str(staged), "--selfcheck"], cwd=str(BASE_DIR), capture_output=True, text=True, timeout=120)
         if chk.returncode != 0:
@@ -2542,9 +2570,10 @@ def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> 
     except Exception as exc:  # noqa: BLE001
         log.error("Update to %s rejected, staying on %s: %s", new_ver, AGENT_CODE_VERSION, exc)
         staged.unlink(missing_ok=True)
+        _restore_modules(backed_up, created)
         return False
     (BASE_DIR / "flow.prev.py").write_bytes(mine)
-    PENDING_UPDATE.write_text(json.dumps({"from": AGENT_CODE_VERSION, "to": new_ver, "boots": 0}))
+    PENDING_UPDATE.write_text(json.dumps({"from": AGENT_CODE_VERSION, "to": new_ver, "boots": 0, "modules": backed_up, "created": created}))
     os.replace(staged, me)
     log.info("Agent updated %s -> %s. Restarting in a moment.", AGENT_CODE_VERSION, new_ver)
     if sys.platform == "win32":
@@ -2554,6 +2583,16 @@ def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> 
         except Exception:  # noqa: BLE001
             pass
     return True
+
+
+def _restore_modules(backed_up: List[str], created: List[str]) -> None:
+    """Put the previous module files back (and remove modules an update added)."""
+    for name in backed_up:
+        prev = BASE_DIR / (name[:-3] + ".prev.py")
+        if prev.exists():
+            os.replace(prev, BASE_DIR / name)
+    for name in created:
+        (BASE_DIR / name).unlink(missing_ok=True)
 
 
 def update_guard(log: logging.Logger) -> bool:
@@ -2568,6 +2607,7 @@ def update_guard(log: logging.Logger) -> bool:
     info["boots"] = int(info.get("boots", 0)) + 1
     if info["boots"] >= 3 and (BASE_DIR / "flow.prev.py").exists():
         os.replace(BASE_DIR / "flow.prev.py", Path(__file__).resolve())
+        _restore_modules(info.get("modules") or [], info.get("created") or [])
         PENDING_UPDATE.unlink(missing_ok=True)
         log.error("Version %s did not start cleanly: went back to %s", info.get("to"), info.get("from"))
         return True

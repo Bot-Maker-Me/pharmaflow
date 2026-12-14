@@ -61,14 +61,14 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.36"
+VERSION = "1.5.37"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
 CONFIG_PATH = Path(__file__).resolve().parent / "config.ini"
 BASE_DIR = Path(__file__).resolve().parent
 UPDATE_URL = "https://pharmaflow-swart.vercel.app/api/agent-update"
-UPDATE_FILES = ("workstation_helper.py", "kroll_driver.py")
+MODULE_NAME = re.compile(r"^[a-z][a-z0-9_]*\.py$")     # update files are plain names in this folder (no paths, no *.prev.py)
 PENDING_UPDATE = BASE_DIR / "update_pending.json"
 UPDATE_EVERY_SEC = 600
 
@@ -956,7 +956,8 @@ def check_update() -> bool:
     """Download changed helper files, test them, swap them in and restart. True = restarting."""
     if not SETTINGS.auto_update:
         return False
-    shas = ",".join(f"{n}:{_sha(BASE_DIR / n)}" for n in UPDATE_FILES)
+    # Every .py here (not only the files this version knows): a file the cloud adds later is then fetched once, not forever.
+    shas = ",".join(f"{p.name}:{_sha(p)}" for p in sorted(BASE_DIR.glob("*.py")) if MODULE_NAME.match(p.name))
     url = UPDATE_URL + "?" + urllib.parse.urlencode({"app": "helper", "version": VERSION, "shas": shas})
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": f"PharmFlow-Helper/{VERSION}"}), timeout=60) as r:
@@ -970,7 +971,7 @@ def check_update() -> bool:
     for f in data.get("files", []):
         name = f.get("name")
         raw = base64.b64decode(f.get("content_b64") or "")
-        if name not in UPDATE_FILES or hashlib.sha256(raw).hexdigest() != f.get("sha") or len(raw) < 1000:
+        if not MODULE_NAME.match(str(name)) or hashlib.sha256(raw).hexdigest() != f.get("sha") or len(raw) < 200:
             log.warning("Update rejected: damaged download for %s", name)
             return False
         new_files[name] = raw
@@ -1062,8 +1063,8 @@ def _update_loop() -> None:
     while True:
         if PENDING_UPDATE.exists() and time.monotonic() - started > 180:
             PENDING_UPDATE.unlink(missing_ok=True)
-            for n in UPDATE_FILES:
-                (BASE_DIR / (n[:-3] + ".prev.py")).unlink(missing_ok=True)
+            for prev in BASE_DIR.glob("*.prev.py"):          # the new version runs fine: the backups can go
+                prev.unlink(missing_ok=True)
             log.info("Helper %s is running fine", VERSION)
         try:
             check_update()

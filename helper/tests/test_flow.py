@@ -101,3 +101,56 @@ class Helpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelfUpdate(unittest.TestCase):
+    """The agent's updater with several files: modules go in before the self-check and all come back out if it fails."""
+
+    def setUp(self):
+        import base64, hashlib, json, tempfile
+        from pathlib import Path
+        self.b64, self.sha, self.json = base64.b64encode, (lambda b: hashlib.sha256(b).hexdigest()), json
+        self.dir = Path(tempfile.mkdtemp())
+        self.me = self.dir / "flow.py"
+        self.old = b'AGENT_CODE_VERSION = "1.0.0"\n' + b"#" * 60_000
+        self.me.write_bytes(self.old)
+        (self.dir / "kroll_sql.py").write_bytes(b"OLD = 1\n")
+        (self.dir / "kroll_sql.prev.py").write_bytes(b"ignored backup\n")
+        self.new = b'AGENT_CODE_VERSION = "99.0.0"\n' + b"#" * 60_000
+
+    def run_update(self, selfcheck_ok, modules):
+        body = {"update": True, "sha": self.sha(self.new), "content_b64": self.b64(self.new).decode(),
+                "modules": [{"name": n, "sha": self.sha(b), "content_b64": self.b64(b).decode()} for n, b in modules]}
+        sent = {}
+        resp = types.SimpleNamespace(status_code=200, json=lambda: body)
+        cloud = types.SimpleNamespace(session=types.SimpleNamespace(get=lambda url, timeout, params: sent.update(params) or resp),
+                                      _sibling=lambda name: name)
+        check = types.SimpleNamespace(returncode=0 if selfcheck_ok else 1, stdout="", stderr="boom")
+        with mock.patch.object(flow, "__file__", str(self.me)), mock.patch.object(flow, "BASE_DIR", self.dir), \
+                mock.patch.object(flow, "PENDING_UPDATE", self.dir / "update_pending.json"), \
+                mock.patch.object(flow.subprocess, "run", lambda *a, **k: check), mock.patch.object(flow.sys, "platform", "linux"):
+            done = flow.self_update(types.SimpleNamespace(store_id="s"), cloud, logging.getLogger("t"))
+        return done, sent
+
+    def test_modules_and_flow_swapped_in(self):
+        done, sent = self.run_update(True, [("kroll_sql.py", b"NEW = 2\n"), ("fax_pages.py", b"PAGES = 1\n")])
+        self.assertTrue(done)
+        self.assertEqual(self.me.read_bytes(), self.new)
+        self.assertEqual((self.dir / "kroll_sql.py").read_bytes(), b"NEW = 2\n")
+        self.assertTrue((self.dir / "fax_pages.py").exists())
+        self.assertEqual(sent["mods"].split(",")[0].split(":")[0], "kroll_sql.py")   # reports its modules, not the backups
+        self.assertNotIn("prev", sent["mods"])
+        pending = self.json.loads((self.dir / "update_pending.json").read_text())
+        self.assertEqual((pending["modules"], pending["created"]), (["kroll_sql.py"], ["fax_pages.py"]))
+
+    def test_failed_selfcheck_puts_everything_back(self):
+        done, _ = self.run_update(False, [("kroll_sql.py", b"NEW = 2\n"), ("fax_pages.py", b"PAGES = 1\n")])
+        self.assertFalse(done)
+        self.assertEqual(self.me.read_bytes(), self.old)
+        self.assertEqual((self.dir / "kroll_sql.py").read_bytes(), b"OLD = 1\n")
+        self.assertFalse((self.dir / "fax_pages.py").exists())
+
+    def test_a_path_as_module_name_is_refused(self):
+        done, _ = self.run_update(True, [("../evil.py", b"X = 1\n")])
+        self.assertFalse(done)
+        self.assertEqual(self.me.read_bytes(), self.old)

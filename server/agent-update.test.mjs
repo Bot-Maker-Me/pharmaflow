@@ -48,3 +48,13 @@ test("helper: serves only the files that differ, no key needed", async () => {
   assert.equal((await one({ app: "helper", version: "1.4.0", shas: "" }, { HELPER_UPDATE_PAUSED: "all" })).update, false);
   assert.equal((await one({ app: "helper", version: "9.0.0", shas: "" })).update, false);
 });
+
+// Multi-file updates: an agent that reports its modules gets the same answer while flow.py is still one file,
+// and an old agent that sends no `mods` keeps the exact single-file answer.
+test("agent with mods: nothing changed means no update, changed flow.py still comes", async () => {
+  assert.equal((await run({ sha, version: "1.4.0", mods: "other.py:abc" })).body.update, false);
+  const r = await run({ sha: "0", version: "1.3.0", mods: "" });
+  assert.equal(r.body.update, true);
+  assert.ok(r.body.content_b64);
+  assert.deepEqual(r.body.modules, []);
+});
