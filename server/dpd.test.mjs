@@ -112,3 +112,21 @@ test("genericWord gives the search word of the generic name", async () => {
   assert.equal(genericWord(["furosemide"]), "furosemide");
   assert.equal(genericWord([]), "");
 });
+
+// A discontinued brand is shown and searched as its generic; the fax's name and DIN are kept for the review note.
+test("renameToGeneric", async () => {
+  const { renameToGeneric } = await import("./dpd.js");
+  const cases = [
+    ["LASIX 20 MG TABLET", "furosemide", "LASIX", "Furosemide 20 MG TABLET"],
+    ["Ratio-Tamsulosin SR", "tamsulosin", "RATIO-TAMSULOSIN SR", "Tamsulosin SR"],
+    ["CYMBALTA 60 MG CAPSULE", "duloxetine", "CYMBALTA", "Duloxetine 60 MG CAPSULE"],
+  ];
+  for (const [name, generic, brand, want] of cases) {
+    const med = { drug_name: name, din: "02224690" };
+    renameToGeneric(med, generic, brand);
+    assert.equal(med.drug_name, want);
+    assert.equal(med.brand_on_fax, name);
+    assert.equal(med.din_on_fax, "02224690");
+    assert.equal(med.din, "");
+  }
+});
