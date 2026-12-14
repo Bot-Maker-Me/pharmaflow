@@ -339,6 +339,171 @@ def f_key_enabled(key: str) -> Optional[bool]:
     return None
 
 
+# ---------- Patient Profile (Shift+F3): pick the drug's most recent Rx ----------
+def _brand_heads(names: List[str]) -> List[str]:
+    """'M-Eslon 10mg CAP (Extended...)' -> 'm-eslon'; 'Mint-Rosuvastatin** 20mg' -> 'mint-rosuvastatin'."""
+    out: List[str] = []
+    for n in names:
+        head = re.split(r"\d", (n or "").lower(), maxsplit=1)[0]
+        head = re.sub(r"[^a-z\- ]+", " ", head).split("(")[0].strip()
+        first = head.split()[0] if head.split() else ""
+        for h in (first,):
+            h = h.strip("-")
+            if len(h) >= 3 and h not in out and h not in ("tab", "tabs", "cap", "caps", "the"):
+                out.append(h)
+    return out
+
+
+def history_match(rows_cells: List[List[str]], names: List[str], generic: str, strength: str) -> Optional[int]:
+    """Index of the first (most recent) row whose drug cell is this drug: a product name Kroll uses for it (or the generic)
+    and, when that cell shows a strength, the same strength. None = not in the rows given."""
+    heads = _brand_heads(names)
+    gen = re.sub(r"[^a-z]", "", (generic or "").lower())
+    num_m = re.search(r"\d+(?:\.\d+)?", strength or "")
+    num = num_m.group(0).rstrip("0").rstrip(".") if num_m and "." in num_m.group(0) else (num_m.group(0) if num_m else "")
+    for i, cells in enumerate(rows_cells):
+        for cell in cells:
+            low = re.sub(r"[*]+", "", (cell or "").lower())
+            words = re.sub(r"[^a-z0-9.\- ]+", " ", low)
+            hit = any(re.search(rf"(?<![a-z]){re.escape(h)}(?![a-z])", words) for h in heads) or (len(gen) > 3 and gen in re.sub(r"[^a-z]", "", low))
+            if not hit:
+                continue
+            if num and re.search(r"\d", words):
+                if not re.search(rf"(?<![\d.]){re.escape(num)}(?:\.0+)?(?![\d.])", words):
+                    break                                     # this drug at another strength: not this row
+            return i
+    return None
+
+
+def profile_window() -> Optional[Any]:
+    """Kroll's 'Patient Profile for <name>' window (Shift+F3), or None."""
+    for w in kroll_windows():
+        for c in [w] + list(_safe_children(w)):
+            try:
+                if (c.window_text() or "").lower().startswith("patient profile"):
+                    return c
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def _safe_children(c: Any) -> List[Any]:
+    try:
+        return list(c.children())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _rows_with_cells(grid: Any) -> List[Dict[str, Any]]:
+    """Every row of a Kroll list with ALL its cells: one cached UIA call, else walking."""
+    try:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+        iuia = IUIA()
+        req = iuia.iuia.CreateCacheRequest()
+        for prop in (iuia.UIA_dll.UIA_NamePropertyId, iuia.UIA_dll.UIA_AutomationIdPropertyId):
+            req.AddProperty(prop)
+        req.TreeScope = iuia.tree_scope["subtree"]
+        el = grid.element_info.element.BuildUpdatedCache(req)
+        kids = el.GetCachedChildren()
+        out = []
+        for i in range(kids.Length if kids else 0):
+            r = kids.GetElement(i)
+            if not (r.CachedAutomationId or "").startswith("Row "):
+                continue
+            cells = r.GetCachedChildren()
+            out.append({"cells": [str(cells.GetElement(j).CachedName or "") for j in range(cells.Length if cells else 0)],
+                        "ctrl": UIAWrapper(UIAElementInfo(r))})
+        if out:
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for r in _safe_children(grid):
+        try:
+            if (r.element_info.automation_id or "").startswith("Row "):
+                out.append({"cells": [_text(k) for k in r.children()], "ctrl": r})
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def profile_grid(win: Any) -> Optional[Any]:
+    """The Rx list inside the Patient Profile window: the control whose children are 'Row ...'."""
+    for c in _walk(win):
+        try:
+            kids = c.children()
+        except Exception:  # noqa: BLE001
+            continue
+        if any((k.element_info.automation_id or "").startswith("Row ") for k in kids[:3]):
+            return c
+    return None
+
+
+def pick_from_history(names: List[str], generic: str, strength: str, log=print) -> Dict[str, Any]:
+    """In the open Patient Profile: find this drug's most recent Rx (top of the list first, paging down), click it and press
+    Enter. NEVER types text here (letters are commands in this window: I = inactivate, F = refill, D = detail)."""
+    from pywinauto import mouse
+    from pywinauto.keyboard import send_keys
+    win = None
+    end = time.monotonic() + 4.0
+    while win is None and time.monotonic() < end:
+        win = profile_window()
+        if win is None:
+            time.sleep(0.3)
+    if win is None:
+        return {"ok": False, "why": "no_window"}
+    grid = profile_grid(win)
+    if grid is None:
+        return {"ok": False, "why": "no_list"}
+    rows = _rows_with_cells(grid)
+    if not rows:
+        return {"ok": False, "why": "no_list"}
+    try:
+        rc = rows[0]["ctrl"].rectangle()
+        mouse.click(button="left", coords=(rc.left + 40, (rc.top + rc.bottom) // 2))     # focus the list (selects row 1 only)
+        time.sleep(0.3)
+        send_keys("^{HOME}")
+        time.sleep(0.5)
+    except Exception:  # noqa: BLE001
+        pass
+    last_first = None
+    for page in range(15):                                    # up to ~300 Rxs, newest first
+        rows = _rows_with_cells(grid)
+        g = grid.rectangle()
+        visible = []
+        for r in rows:
+            try:
+                rr = r["ctrl"].rectangle()
+                if rr.top >= g.top - 2 and rr.bottom <= g.bottom + 2 and rr.height() > 4:
+                    visible.append((r, rr))
+            except Exception:  # noqa: BLE001
+                continue
+        if not visible:
+            break
+        idx = history_match([r["cells"] for r, _ in visible], names, generic, strength)
+        if idx is not None:
+            row, rr = visible[idx]
+            mouse.click(button="left", coords=(rr.left + 40, (rr.top + rr.bottom) // 2))
+            time.sleep(0.4)
+            send_keys("{ENTER}")
+            closed_by = time.monotonic() + 3.0
+            while time.monotonic() < closed_by and profile_window() is not None:
+                time.sleep(0.25)
+            label = " ".join(c for c in row["cells"] if c and re.search(r"[A-Za-z]", c))[:80]
+            return {"ok": True, "row": label, "closed": profile_window() is None}
+        first = "|".join(visible[0][0]["cells"])
+        if first == last_first:                               # paging no longer moves: the end of the list
+            break
+        last_first = first
+        send_keys("{PGDN}")
+        time.sleep(0.5)
+    send_keys("{ESC}")                                        # Back to Patient: nothing chosen
+    time.sleep(0.5)
+    return {"ok": False, "why": "not_found"}
+
+
 def doctor_search_ready() -> bool:
     """Kroll's doctor search (F7): untick 'Advanced' (with it ticked the typing lands in the Address box and nothing is
     found) and put the cursor in the main '[Last, First] [.Code] OR [Phone]' box. False = the box was not found."""

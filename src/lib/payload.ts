@@ -22,6 +22,9 @@ export interface HelperPayload {
     drug_name: string;
     quantity: string;
     sig_text: string;
+    /** History step only: Kroll's names for this product (the chosen DIN first) and one unit's strength, to find its row. */
+    history_names?: string[];
+    strength?: string;
   };
 }
 
@@ -111,7 +114,21 @@ export function buildStepPayload(
   step: KrollStep,
 ): HelperPayload {
   const base = buildHelperPayload(script, medIndex, pmsId);
-  if (step === "history") base.data = { ...base.data, drug_name: drugNameTerm(script.medications[medIndex]) || base.data.drug_name };
+  if (step === "history") {
+    const med = script.medications[medIndex];
+    const cands = med?.din_candidates ?? [];
+    const names = [
+      ...cands.filter((c) => c.din && c.din === med?.din).map((c) => c.brand),
+      ...cands.filter((c) => !(c.din && c.din === med?.din)).map((c) => c.brand),
+      med?.drug_name ?? "",
+    ].filter(Boolean);
+    base.data = {
+      ...base.data,
+      drug_name: drugNameTerm(med) || base.data.drug_name,
+      history_names: [...new Set(names)].slice(0, 8),
+      strength: med?.strength ?? "",
+    };
+  }
   if (step === "drug") base.data = { ...base.data, drug_name: drugSearchTerm(script.medications[medIndex]) || base.data.drug_name };
   return { ...base, step };
 }

@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.32"
+VERSION = "1.5.33"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -485,29 +485,28 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
-        t.hotkey("shift", "f3")                   # the patient's Rx history (Shift+F3 in Kroll)
-        if not SETTINGS.dry_run:
-            time.sleep(1.2)
-        t.paste(data["drug_name"])
-        t.press("enter")
-        if not SETTINGS.dry_run:
-            time.sleep(1.5)
-        n = None
+        t.hotkey("shift", "f3")                   # the patient's Rx history (Shift+F3): Kroll's Patient Profile, all Rxs
+        if SETTINGS.dry_run:
+            return "dry-run: would open the patient's history and pick the drug"
+        # This list has NO search box and single letters are commands there (I = inactivate, F = refill, D = detail), so
+        # nothing is typed: the helper reads the rows, clicks the drug's most recent Rx and presses Enter.
+        names = [n for n in (data.get("history_names") or "").split("\n") if n]
         try:
             import kroll_driver
-            n = kroll_driver.patient_hits()
-        except Exception:  # noqa: BLE001
-            pass
-        if n == 0:
-            return "This drug is not in the patient's history. Use the next step (New drug)."
-        # Listed (or Kroll shows no counter on this screen): the top row is the patient's latest Rx of it; Enter picks it.
-        t.press("enter")
-        if not SETTINGS.dry_run:
-            time.sleep(1.0)
-        if n is not None and n > 1:
-            return (f"Drug picked from the patient's history (the top one of {n} Rxs, the most recent) and Enter pressed. "
-                    "Check it in Kroll.")
-        return "Drug picked from the patient's history and Enter pressed. Check it in Kroll."
+            res = kroll_driver.pick_from_history(names, data.get("drug_name", ""), data.get("strength", ""), log=log.info)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("history pick failed")
+            return f"!Opened the patient's history but could not read it ({str(exc)[:60]}). Pick the drug there and press Enter."
+        if res.get("ok"):
+            if not res.get("closed"):
+                return (f"!Selected {res.get('row') or 'the drug'} in the patient's history and pressed Enter, but the history "
+                        "window is still open: check Kroll.")
+            return f"Drug picked from the patient's history: {res.get('row') or data.get('drug_name')}. Check it in Kroll."
+        if res.get("why") == "not_found":
+            return "This drug is not in the patient's history (closed it with Esc). Use the next step (New drug)."
+        if res.get("why") == "no_window":
+            return "!Shift+F3 did not open the patient's history. Open the patient first (step 1), then press this step again."
+        return "!Opened the patient's history but could not read its list. Pick the drug there and press Enter."
     if step == "doctor":
         try:
             import kroll_driver
@@ -721,6 +720,13 @@ def validate_data(data: dict, required: Optional[tuple] = None) -> Dict[str, str
         raise ValidationError("din_code must be exactly 8 digits")
     if (required is None or clean["quantity"]) and not re.match(r"^\d+(\.\d+)?$", clean["quantity"]):
         raise ValidationError("quantity must be a number")
+    # History step extras: Kroll's product names for this drug and one unit's strength (used to find the row, never typed).
+    names = data.get("history_names") or []
+    if isinstance(names, list):
+        ok = [str(n).strip()[:120] for n in names[:8] if n is not None and str(n).strip() and not any(ord(ch) < 32 for ch in str(n))]
+        clean["history_names"] = "\n".join(ok)
+    strength = "" if data.get("strength") is None else str(data.get("strength")).strip()
+    clean["strength"] = strength[:40] if not any(ord(ch) < 32 for ch in strength) else ""
     return clean
 
 
