@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.19"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.20"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -3991,17 +3991,35 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
     last_rx = None
     fill_din = ""
     cands = db.search_drugs(med.get("drug_name", ""), clean_strength(med.get("strength", "")))
+    # Health Canada's generic (the cloud stores it: Crestor -> rosuvastatin): the same drug under EVERY brand, so the patient's
+    # own product is found even when the fax names a brand the patient never got (Crestor on the fax, Apo-Rosuvastatin in Kroll).
+    gen = str(med.get("generic_name") or "").strip().lower()
+    gen_cands: List[Dict[str, Any]] = []
+    name_l = str(med.get("drug_name") or "").lower()
+    if gen and len(gen) > 3 and gen not in name_l and not med.get("is_compound"):
+        rest = re.sub(r"^\s*[A-Za-z][A-Za-z\-]*", "", str(med.get("drug_name") or ""))       # keep form words: "Crestor (Tablet)" -> "(Tablet)"
+        try:
+            seen = {c.get("drug_id") for c in cands}
+            gen_cands = [dict(c, via_generic=gen) for c in db.search_drugs(f"{gen} {rest}".strip(), clean_strength(med.get("strength", "")))
+                         if c.get("drug_id") is not None and c.get("level", 1) == 1 and not c.get("via_dpd") and c.get("drug_id") not in seen][:12]
+        except Exception as exc:  # noqa: BLE001
+            db.log.debug("generic search failed: %s", exc)
     pat_id = kp.get("pat_id") if kp and kp.get("status") in ("exact", "corrected", "ambiguous") else None
     hist: Dict[Any, Dict[str, Any]] = {}
-    if cands and pat_id is not None and rx.get("rx_table") and rx.get("rx_pat_id") and rx.get("rx_drug_id"):
-        marks = ",".join("?" for _ in cands)
+    every = cands + gen_cands
+    if every and pat_id is not None and rx.get("rx_table") and rx.get("rx_pat_id") and rx.get("rx_drug_id"):
+        marks = ",".join("?" for _ in every)
         cols = ", ".join(f"{rx[k]} AS {k}" for k in ("rx_drug_id", "rx_sig", "rx_qty", "rx_refills", "rx_created") if rx.get(k))
         cur.execute(f"SELECT TOP 5 {cols} FROM {rx['rx_table']} WITH (NOLOCK) "
                     f"WHERE {rx['rx_pat_id']} = ? AND {rx['rx_drug_id']} IN ({marks}) "
-                    f"ORDER BY {rx.get('rx_created') or rx['rx_id']} DESC", (pat_id, *[c["drug_id"] for c in cands]))
+                    f"ORDER BY {rx.get('rx_created') or rx['rx_id']} DESC", (pat_id, *[c["drug_id"] for c in every]))
         for row in cur.fetchall():
             got = {c[0]: jsonable(v) for c, v in zip(cur.description, row)}
             hist.setdefault(got.get("rx_drug_id"), got)
+    # The patient's own product under another brand (same drug, strength and form) goes to the front of the choices.
+    gen_hist = [c for c in gen_cands if c["drug_id"] in hist]
+    if gen_hist:
+        cands = gen_hist + cands
     out_c = []
     for c in cands[:5]:
         h = hist.get(c["drug_id"])
@@ -4013,8 +4031,16 @@ def _enrich_drug(db: "KrollDB", cur, med: Dict[str, Any], kp: Dict[str, Any]) ->
     exact = [c for c, raw in zip(out_c, cands[:8]) if raw.get("level", 1) == 1]
     in_hist = [c for c in exact if c["in_history"]]
     strength_known = bool(re.search(r"\d", f"{med.get('strength') or ''} {med.get('drug_name') or ''}"))
+    gen_pick = [c for c, raw in zip(out_c, cands[:8]) if raw.get("via_generic") and c["in_history"]]
+    name_hist = [c for c, raw in zip(out_c, cands[:8]) if not raw.get("via_generic") and c["in_history"]]
     if in_kroll:
         pick, reason = next(c["din"] for c in out_c if c["din"].lstrip("0") == fax_din.lstrip("0")), "DIN on the fax is a Kroll product"
+    elif gen_pick and not name_hist:
+        # Patient history first (by Health Canada's generic): the fax names a brand, the patient gets the same drug under another.
+        recent = next((rid for rid in hist if any(c["drug_id"] == rid for c in gen_cands)), None)
+        pick = next((c["din"] for c in cands if c["drug_id"] == recent), gen_pick[0]["din"])
+        reason = (f"this patient got this product before (same drug as {med.get('drug_name')} on the fax: "
+                  f"{gen} {clean_strength(med.get('strength', ''))}, found through Health Canada)")
     elif len(exact) == 1:
         pick, reason = exact[0]["din"], "the only Kroll product with this name, strength and form"
     elif len(in_hist) == 1:
