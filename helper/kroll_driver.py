@@ -102,6 +102,46 @@ def kroll_windows() -> List[Any]:
     return out
 
 
+def _find_all_by_id(root: Any, auto_id: str) -> Optional[List[Any]]:
+    """Every descendant of `root` with this automation id in ONE UIA call (walking the tree control by control costs a
+    COM round trip per control: seconds on a busy Kroll screen). None = not available here, walk instead."""
+    try:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+        iuia = IUIA()
+        cond = iuia.iuia.CreatePropertyCondition(iuia.UIA_dll.UIA_AutomationIdPropertyId, auto_id)
+        arr = root.element_info.element.FindAll(iuia.tree_scope["descendants"], cond)
+        return [UIAWrapper(UIAElementInfo(arr.GetElement(i))) for i in range(arr.Length)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _screen_texts(fast: bool = True) -> List[str]:
+    """Every control's text on Kroll's windows, in screen order. Fast path: one UIA call per window that returns all names
+    at once (cached); falls back to walking control by control."""
+    texts: List[str] = []
+    for w in kroll_windows():
+        try:
+            if not fast:
+                raise RuntimeError("walk")
+            from pywinauto.uia_defines import IUIA
+            iuia = IUIA()
+            req = iuia.iuia.CreateCacheRequest()
+            req.AddProperty(iuia.UIA_dll.UIA_NamePropertyId)
+            arr = w.element_info.element.FindAllBuildCache(iuia.tree_scope["descendants"], iuia.true_condition, req)
+            texts += [str(arr.GetElement(i).CachedName or "") for i in range(arr.Length)]
+            continue
+        except Exception:  # noqa: BLE001
+            pass
+        for c in _walk(w):
+            try:
+                texts.append(c.window_text())
+            except Exception:  # noqa: BLE001
+                texts.append("")
+    return texts
+
+
 def _walk(ctrl: Any, depth: int = 0):
     yield ctrl
     if depth > 40:
@@ -146,14 +186,7 @@ def pack_sizes_from_texts(texts: List[str]) -> List[int]:
 def drug_rows() -> Optional[List[int]]:
     """Pack size of each row in Kroll's drug list right now (None = could not read the screen)."""
     try:
-        texts: List[str] = []
-        for w in kroll_windows():
-            for c in _walk(w):
-                try:
-                    texts.append(c.window_text())
-                except Exception:  # noqa: BLE001
-                    texts.append("")
-        return pack_sizes_from_texts(texts)
+        return pack_sizes_from_texts(_screen_texts()) or pack_sizes_from_texts(_screen_texts(fast=False))
     except Exception:  # noqa: BLE001
         return None
 
@@ -174,14 +207,8 @@ def pick_pack(packs: List[int], qty: float) -> Optional[int]:
 def patient_hits() -> Optional[int]:
     """How many patients Kroll's search list shows right now (None = could not read it). Reads the screen only."""
     try:
-        texts: List[str] = []
-        for w in kroll_windows():
-            for c in _walk(w):
-                try:
-                    texts.append(c.window_text())
-                except Exception:  # noqa: BLE001
-                    texts.append("")
-        return count_from_texts(texts)
+        n = count_from_texts(_screen_texts())
+        return n if n is not None else count_from_texts(_screen_texts(fast=False))   # the counter may only show via the walk
     except Exception:  # noqa: BLE001
         return None
 
@@ -407,14 +434,28 @@ def _grid_rows(grid: Any) -> List[Dict[str, Any]]:
 
 
 LAST_GRID_NOTE = ""
+_GRID_CACHE: Tuple[Any, float] = (None, 0.0)
 
 
 def fax_grid() -> Optional[Any]:
     """THE Inbound Docs list. Kroll uses the same control id (Grid_dbgGrid) for other lists too (Callbacks, Mail, ...), so the
     first one found can be an empty or unrelated list: pick the visible one whose rows are fax rows (a date + a sender)."""
-    global LAST_GRID_NOTE
+    global LAST_GRID_NOTE, _GRID_CACHE
+    cached, when = _GRID_CACHE
+    if cached is not None and time.monotonic() - when < 90:
+        try:                                              # still on screen and still the fax list: reuse it (no search)
+            if cached.is_visible() and any(parse_kroll_dt(r["date"]) for r in _grid_rows(cached)[:3]):
+                return cached
+        except Exception:  # noqa: BLE001
+            pass
+        _GRID_CACHE = (None, 0.0)
     grids: List[Any] = []
-    for w in kroll_windows():
+    wins = kroll_windows()
+    for w in wins:
+        fast = _find_all_by_id(w, FAX_LIST_ID)
+        if fast is not None:
+            grids += fast
+            continue
         for c in _walk(w):
             try:
                 if c.element_info.automation_id == FAX_LIST_ID:
@@ -432,25 +473,30 @@ def fax_grid() -> Optional[Any]:
         score = faxlike * 10 + (5 if visible else 0)
         if score > best_score:
             best, best_score = g, score
-    LAST_GRID_NOTE = f"Kroll windows: {len(kroll_windows())}, lists named {FAX_LIST_ID}: {len(grids)}"
+    LAST_GRID_NOTE = f"Kroll windows: {len(wins)}, lists named {FAX_LIST_ID}: {len(grids)}"
+    if best is not None and best_score >= 10:
+        _GRID_CACHE = (best, time.monotonic())
     return best
 
 
 def show_kroll() -> None:
     """Un-minimise Kroll's windows and bring the one holding the fax list to the front (a minimised window hides its rows)."""
+    restored = False
     for w in kroll_windows():
         try:
             if w.is_minimized():
                 w.restore()
+                restored = True
         except Exception:  # noqa: BLE001
             pass
-    time.sleep(0.4)
+    if restored:
+        time.sleep(0.5)
     try:
         g = fax_grid()
         (g.top_level_parent() if g is not None else kroll_windows()[0]).set_focus()
     except Exception:  # noqa: BLE001
         pass
-    time.sleep(0.4)
+    time.sleep(0.25)
 
 
 def read_fax_rows() -> List[Dict[str, Any]]:
@@ -579,12 +625,12 @@ def _wait_preview(grid: Any, old: Optional[List[int]], timeout: float) -> Option
     """Wait until Kroll's preview differs from `old` and has stopped changing (finished drawing). The new picture, or None."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        time.sleep(0.4)
+        time.sleep(0.25)
         now = preview_thumb(grid)
         if old is not None and now is not None and thumb_diff(old, now) > 3.0:
             settle = time.monotonic() + 4.0
             while time.monotonic() < settle:                    # a multi-page fax draws in steps: wait for a still picture
-                time.sleep(0.5)
+                time.sleep(0.3)
                 nxt = preview_thumb(grid)
                 if nxt is not None and thumb_diff(now, nxt) <= 1.5:
                     return nxt
@@ -620,7 +666,7 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
         _focus_main()
     except Exception:  # noqa: BLE001
         pass
-    time.sleep(1.0)                                              # Kroll can refresh the list when it comes to the front
+    time.sleep(0.5)                                              # Kroll can refresh the list when it comes to the front
     fresh = read_fax_rows()
     fresh = [fresh[i] for i in sorted(range(len(fresh)), key=lambda i: fresh[i]["ctrl"].rectangle().top)]
     j = next((i for i, r in enumerate(fresh) if same(r, row)), None)
@@ -639,14 +685,14 @@ def select_row(row: Dict[str, Any], log=print) -> bool:
 
     for attempt in (1, 2):
         mouse.click(button="left", coords=(x, y))               # puts the keyboard in the list and the cursor on our row
-        time.sleep(1.0)
+        time.sleep(0.6)
         if len(rows) == 1:                                       # nothing else to load: the only fax is the loaded one
             log("only one fax in the list")
             return True
         away, back = ("{DOWN}", "{UP}") if idx < len(rows) - 1 else ("{UP}", "{DOWN}")
         start = preview_thumb(grid)
         send_keys(away)                                          # load the neighbour (forces Kroll to change the loaded fax)
-        mid = _wait_preview(grid, start, 8.0) or preview_thumb(grid)   # no change = the neighbour was the stale fax: fine
+        mid = _wait_preview(grid, start, 4.0) or preview_thumb(grid)   # no change = the neighbour was the stale fax: fine
         send_keys(back)                                          # back to our row: Kroll must load it now
         got = _wait_preview(grid, mid, 10.0)
         marked = highlighted_rows(rows)
@@ -690,7 +736,9 @@ def select_row_keys(row: Dict[str, Any], log=print) -> bool:
 def _texts_of(ctrl: Any) -> List[str]:
     out: List[str] = []
     for c in _walk(ctrl):
-        for get in (lambda: c.window_text(), lambda: c.element_info.name, lambda: c.iface_value.CurrentValue):
+        is_edit = (getattr(c.element_info, "control_type", "") or "") == "Edit"
+        for get in ((lambda: c.window_text(), lambda: c.element_info.name, lambda: c.iface_value.CurrentValue) if is_edit
+                    else (lambda: c.element_info.name,)):
             try:
                 v = (get() or "").strip()
             except Exception:  # noqa: BLE001

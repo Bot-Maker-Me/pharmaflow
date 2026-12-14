@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.30"
+VERSION = "1.5.31"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -796,6 +796,25 @@ def kroll_open_fax():
         except Exception:  # noqa: BLE001
             pass
         import kroll_driver
+        t0 = time.monotonic()
+        marks: list = [("find list", 0.0)]        # (stage, start second): each stage's time is shown, so slow parts are visible
+
+        def mark(stage: str) -> None:
+            if marks[-1][0] != stage:
+                marks.append((stage, time.monotonic() - t0))
+
+        def took() -> str:
+            end = time.monotonic() - t0
+            parts = [f"{name} {((marks[i + 1][1] if i + 1 < len(marks) else end) - at):.0f}s" for i, (name, at) in enumerate(marks)]
+            return f" (took {end:.0f}s: {', '.join(parts)})"
+
+        def stage_log(t: str) -> None:
+            log.info("open-fax: %s", t)
+            names = {"1/5": "select", "2/5": "F2", "3/5": "destination", "4/5": "Process", "5/5": "Rx form"}
+            for key, name in names.items():
+                if t.startswith(key):
+                    mark(name)
+
         kroll_driver.show_kroll()                 # the browser is in front after pressing Do it; a minimised Kroll hides its list
         rows = []
         for _ in range(4):
@@ -815,15 +834,16 @@ def kroll_open_fax():
             return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}"}), 409
         log.info("open-fax: matched row date=%r desc=%r tie=%s", m["row"]["date"], m["row"]["desc"], m.get("tie"))
         row = next(r for r in rows if r["date"] == m["row"]["date"] and r["desc"] == m["row"]["desc"])
-        res = kroll_driver.open_fax_as_prescription(row, log=lambda t: log.info("open-fax: %s", t))
+        res = kroll_driver.open_fax_as_prescription(row, log=stage_log)
+        log.info("open-fax: timing%s", took())
         if not res["ok"]:
-            return jsonify({"status": "error", "message": f"{res['step']}: {res['error']}"}), 409
+            return jsonify({"status": "error", "message": f"{res['step']}: {res['error']}{took()}"}), 409
         if getattr(kroll_driver, "LAST_OPEN_NOTE", ""):
-            return jsonify({"status": "ok", "message": "Rx Dropoff Form is open." + kroll_driver.LAST_OPEN_NOTE})
+            return jsonify({"status": "ok", "message": "Rx Dropoff Form is open." + kroll_driver.LAST_OPEN_NOTE + took()})
         if m.get("tie"):
             return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. {m['tie']} faxes from this sender arrived in the same minute: "
-                                                       "check that the fax shown in Kroll is for this patient."})
-        return jsonify({"status": "ok", "message": "Rx Dropoff Form is open"})
+                                                       "check that the fax shown in Kroll is for this patient." + took()})
+        return jsonify({"status": "ok", "message": "Rx Dropoff Form is open" + took()})
     except ImportError:
         return jsonify({"status": "error", "message": "Automatic opening needs: pip install pywinauto psutil (run Install-Client-PC.bat again)"}), 503
     except Exception as exc:  # noqa: BLE001
