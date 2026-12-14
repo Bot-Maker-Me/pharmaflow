@@ -171,12 +171,15 @@ export class LocalHelperClient {
           headers: { "Content-Type": "application/json", ...(helperToken ? { "x-helper-token": helperToken } : {}) },
           body: JSON.stringify(fax),
         },
-        60000,
+        180000,                                   // opening can wait for staff to pick Kroll's destination by hand
       );
       const body = (await response.json().catch(() => null)) as { message?: string } | null;
       if (!response.ok) return { ok: false, message: body?.message ?? `Helper returned HTTP ${response.status}` };
       return { ok: true, message: body?.message ?? "Done" };
-    } catch {
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") {
+        return { ok: false, message: "Kroll took longer than 3 minutes to open the fax. Check Kroll, then use the steps below." };
+      }
       this.setStatus("offline");
       return { ok: false, message: `Could not reach the helper at ${base}.` };
     }

@@ -736,6 +736,141 @@ def close_sort_window(log=print) -> bool:
 LAST_OPEN_NOTE = ""
 
 
+DEST_SEEN = ""
+
+
+def _combo_value(combo: Any) -> str:
+    """What the destination box shows now, read every way Kroll may expose it."""
+    vals = []
+    for get in (lambda: combo.iface_value.CurrentValue, lambda: combo.selected_text(), lambda: combo.window_text(),
+                lambda: combo.element_info.name):
+        try:
+            v = get()
+            if v:
+                vals.append(str(v))
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        import win32gui  # type: ignore
+        h = combo.handle
+        if h:
+            vals.append(win32gui.GetWindowText(h) or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return " | ".join(vals).lower()
+
+
+def choose_destination(combo: Any, log=print) -> bool:
+    """Set Kroll's Sort Pages destination to 'Use to process prescription(s)'. Four independent ways, each checked:
+    1 UIA select, 2 the drop-down's own list (a separate popup window in Kroll, not inside the box), 3 the keyboard one item
+    at a time (no type-ahead: in this box every letter jumps to another item), 4 Windows' own combo-box message."""
+    global DEST_SEEN
+    from pywinauto.keyboard import send_keys
+    done = lambda: USE_TO_PROCESS in _combo_value(combo)
+    if done():
+        return True
+    seen: List[str] = []
+    # 1. UIA select by text
+    try:
+        texts = [t for t in (combo.texts() or []) if t]
+        seen += texts
+        target = next((t for t in texts if USE_TO_PROCESS in t.lower()), None)
+        if target:
+            combo.select(target)
+            time.sleep(0.5)
+            if done():
+                log("destination chosen (select)")
+                return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"destination: select failed ({str(exc)[:80]})")
+    # 2. open the list and click the item wherever Kroll draws it (inside the box, or a popup list window of Kroll)
+    try:
+        try:
+            combo.expand()
+        except Exception:  # noqa: BLE001
+            combo.click_input()
+        time.sleep(0.6)
+        pools = [combo] + list(kroll_windows())
+        try:
+            from pywinauto import Desktop
+            pools += [w for w in Desktop(backend="uia").windows() if (w.element_info.class_name or "") in ("ComboLBox", "TComboBoxListBox", "#32769")]
+        except Exception:  # noqa: BLE001
+            pass
+        hit = None
+        for pool in pools:
+            for c in _walk(pool):
+                try:
+                    if (c.element_info.control_type or "") in ("ListItem", "MenuItem", "DataItem", "Text"):
+                        t = _text(c)
+                        if t and t not in seen:
+                            seen.append(t)
+                        if USE_TO_PROCESS in t.lower() and c.is_visible():
+                            hit = c
+                            break
+                except Exception:  # noqa: BLE001
+                    continue
+            if hit is not None:
+                break
+        if hit is not None:
+            try:
+                hit.select()
+            except Exception:  # noqa: BLE001
+                hit.click_input()
+            time.sleep(0.6)
+            if done():
+                log("destination chosen (list item)")
+                return True
+        try:
+            combo.collapse()
+        except Exception:  # noqa: BLE001
+            send_keys("{ESC}")
+        time.sleep(0.3)
+    except Exception as exc:  # noqa: BLE001
+        log(f"destination: list failed ({str(exc)[:80]})")
+    # 3. keyboard, one item at a time, checking each (Home first; down then up)
+    try:
+        try:
+            combo.top_level_parent().set_focus()
+        except Exception:  # noqa: BLE001
+            pass
+        combo.set_focus()
+        time.sleep(0.3)
+        send_keys("{HOME}")
+        time.sleep(0.4)
+        if done():
+            log("destination chosen (keyboard)")
+            return True
+        for key in ("{DOWN}", "{UP}"):
+            for _ in range(20):
+                send_keys(key)
+                time.sleep(0.35)
+                if done():
+                    log("destination chosen (keyboard)")
+                    return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"destination: keyboard failed ({str(exc)[:80]})")
+    # 4. Windows' combo-box message (CB_SELECTSTRING + change notice), through the win32 backend
+    try:
+        from pywinauto.controls.win32_controls import ComboBoxWrapper
+        h = combo.handle
+        if h:
+            w32 = ComboBoxWrapper(h)
+            items = [t for t in w32.item_texts() if t]
+            seen += [t for t in items if t not in seen]
+            target = next((t for t in items if USE_TO_PROCESS in t.lower()), None)
+            if target:
+                w32.select(target)
+                time.sleep(0.6)
+                if done():
+                    log("destination chosen (win32)")
+                    return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"destination: win32 failed ({str(exc)[:80]})")
+    DEST_SEEN = "; ".join(seen[:12])
+    log(f"destination not chosen; box shows '{_combo_value(combo)}'; items seen: {DEST_SEEN or 'none'}")
+    return False
+
+
 def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
     """Select the row, F2, 'Use to process prescription(s)', Process. Stops when the Rx Dropoff Form is open."""
     from pywinauto.keyboard import send_keys
@@ -812,33 +947,17 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
             return fail("destination", "the destination box was not found (this fax may have several pages: add a document with the green + in Kroll, "
                                        "then press Do it again). Window controls: " + (seen or "none readable"))
 
-    def chosen() -> str:
-        try:
-            return (combo.iface_value.CurrentValue or "").lower()
-        except Exception:  # noqa: BLE001
-            return _text(combo).lower()
-
-    if USE_TO_PROCESS not in chosen():
-        try:
-            combo.expand()
-            time.sleep(0.4)
-            for item in combo.descendants(control_type="ListItem"):
-                if USE_TO_PROCESS in _text(item).lower():
-                    item.click_input()
-                    break
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(0.4)
-        if USE_TO_PROCESS not in chosen():                    # fallback: type-ahead in the box
-            try:
-                combo.set_focus()
-                send_keys("Use to process", with_spaces=True)
-                send_keys("{ENTER}")
-            except Exception:  # noqa: BLE001
-                pass
-            time.sleep(0.4)
-    if USE_TO_PROCESS not in chosen():
-        return fail("destination", "could not select 'Use to process prescription(s)' (nothing was processed)")
+    ok_dest = choose_destination(combo, log)
+    if not ok_dest:
+        # Never get stuck here: staff pick it in Kroll (2 clicks) and the steps carry on once the Rx Dropoff Form opens.
+        log("could not choose 'Use to process prescription(s)': waiting for staff to pick it and press Process")
+        LAST_OPEN_NOTE = (" PharmFlow could not choose 'Use to process prescription(s)' itself: you picked it in Kroll, "
+                          "so it carried on.")
+        if wait_for(class_name=DROPOFF_CLASS, timeout=75) is None:
+            return fail("destination", "could not choose 'Use to process prescription(s)' in Kroll's Sort Pages window (nothing was "
+                                       "processed). Pick it in the <Unknown> box at the top, press Process, then press Do it's "
+                                       "steps 1-4 below." + (f" Kroll listed: {DEST_SEEN}" if DEST_SEEN else ""))
+        return {"ok": True, "step": "dropoff-open"}
 
     log("4/5 pressing Process")
     btn = find(PROCESS_BTN_ID)
