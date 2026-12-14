@@ -11,7 +11,8 @@
  * single-file answer (never an endless update loop on an old agent).
  *
  * Workstation helper: GET /api/agent-update?app=helper&shas=<name:sha,name:sha>&version=<v>  (no key: the workstation PCs hold no
- * secret, and the files served contain none). Answers with the files in HELPER_FILES that differ. Pause: HELPER_UPDATE_PAUSED=all.
+ * secret, and the files served contain none). Answers with the files in HELPER_FILES that differ (helpers older than
+ * BRIDGE_VERSION get helper/bridge first). Pause: HELPER_UPDATE_PAUSED=all.
  *
  * Env (optional): AGENT_UPDATE_PAUSED = "all" or comma-separated store ids that must NOT update
  *                 AGENT_UPDATE_ONLY   = comma-separated store ids; when set, only these update (pilot ring)
@@ -45,20 +46,29 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
-const HELPER_FILES = ["workstation_helper.py", "kroll_driver.py"];   // add a new helper module here when one is split out
+// The helper's files. The Kroll driver is split in parts (kroll_text, kroll_screen, kroll_rx, kroll_fax; kroll_driver = command line).
+const HELPER_FILES = ["workstation_helper.py", "kroll_text.py", "kroll_screen.py", "kroll_rx.py", "kroll_fax.py", "kroll_driver.py"];
+// Helpers older than BRIDGE_VERSION cannot take the split safely (the oldest refuse unknown file names; 1.5.37 tests a new
+// main file against the OLD modules). They first get the frozen single-file helper in helper/bridge/ (1.5.38), which
+// tests every update as a whole; on their next check they get the split. Delete helper/bridge once no helper asks for it
+// (the Vercel log line "helper update check" shows the versions that still ask).
+const BRIDGE_VERSION = "1.5.38";
+const BRIDGE_FILES = ["workstation_helper.py", "kroll_driver.py"];
 const AGENT_MODULES = [];                                              // the same for the agent (flow.py is still one file)
 const shasOf = (v) => Object.fromEntries(String(v || "").split(",").map((x) => x.split(":")).filter((x) => x.length === 2));
-const fileOf = (name) => {
-  const buf = readFileSync(path.join(process.cwd(), "helper", name));
+const fileOf = (name, dir = "helper") => {
+  const buf = readFileSync(path.join(process.cwd(), dir, name));
   return { name, buf, sha: createHash("sha256").update(buf).digest("hex") };
 };
 const helperVer = (text) => (String(text).match(/^VERSION\s*=\s*"([\d.]+)"/m) || [])[1] || "0";
 
 function helperUpdate(req, res) {
   if (list(process.env.HELPER_UPDATE_PAUSED).includes("all")) return send(res, 200, { update: false, paused: true });
-  const files = HELPER_FILES.map(fileOf);
-  const latest = helperVer(files[0].buf.toString("utf8"));
   const q = req.query || {};
+  const bridge = cmpVersion(String(q.version || "0"), BRIDGE_VERSION) < 0;
+  const files = bridge ? BRIDGE_FILES.map((n) => fileOf(n, "helper/bridge")) : HELPER_FILES.map((n) => fileOf(n));
+  const latest = helperVer(files[0].buf.toString("utf8"));
+  console.log(`helper update check version=${String(q.version || "?").slice(0, 16)} serving=${latest}${bridge ? " (bridge)" : ""}`);
   if (cmpVersion(latest, String(q.version || "0")) < 0) return send(res, 200, { update: false, older: true, latest });
   const have = shasOf(q.shas);
   const changed = files.filter((f) => have[f.name] !== f.sha);
@@ -96,7 +106,10 @@ export default async function handler(req, res) {
 
   const flowChanged = String(q.sha || "").toLowerCase() !== sha;
   const haveMods = shasOf(q.mods);
-  const modules = "mods" in q ? AGENT_MODULES.map(fileOf).filter((m) => haveMods[m.name] !== m.sha) : [];
+  // An agent that sends no `mods` (older than 1.4.22) cannot install modules: it would swap in a flow.py that needs files
+  // it never got. It waits (that agent must be updated by hand once, with Update-Server.bat).
+  if (AGENT_MODULES.length && !("mods" in q)) return send(res, 200, { update: false, needs: "agent 1.4.22 or newer", latest, sha });
+  const modules = "mods" in q ? AGENT_MODULES.map((n) => fileOf(n)).filter((m) => haveMods[m.name] !== m.sha) : [];
   if (!flowChanged && !modules.length) return send(res, 200, { update: false, latest, sha });
   if (cmpVersion(latest, String(q.version || "0")) < 0) return send(res, 200, { update: false, older: true, latest, sha });
   return send(res, 200, {

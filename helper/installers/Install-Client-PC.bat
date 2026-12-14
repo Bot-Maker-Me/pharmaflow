@@ -38,8 +38,8 @@ exit /b
 :havepy
 
 if not exist "%DEST%" mkdir "%DEST%"
+copy /Y "%~dp0..\kroll_*.py" "%DEST%\" >nul
 copy /Y "%~dp0..\workstation_helper.py" "%DEST%\workstation_helper.py" >nul
-copy /Y "%~dp0..\kroll_driver.py" "%DEST%\kroll_driver.py" >nul
 if errorlevel 1 (
   echo  Could not find workstation_helper.py in the folder above. Extract the whole zip first.
   pause

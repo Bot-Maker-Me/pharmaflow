@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from . import _env  # noqa: F401  (sets up the path and the stand-in libraries)
-import kroll_driver as k
+k = _env.Everywhere(*_env.KROLL)
 
 FAX_ROWS = [{"date": d, "desc": x} for d, x in [
     ("14/12/2026 07:15", "19052251269 (14504977782)"), ("14/12/2026 06:56", "19056413693 (19056413693)"),

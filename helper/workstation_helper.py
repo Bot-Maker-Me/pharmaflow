@@ -2,7 +2,7 @@
 workstation_helper.py - the PharmFlow helper on each STAFF PC (next to Kroll). Types into Kroll for staff.
 
 The web app calls it on http://127.0.0.1:48120 (never reachable from the network):
-  POST /kroll/open-fax   "Do it": find the fax in Inbound Docs and open it as a prescription (kroll_driver)
+  POST /kroll/open-fax   "Do it": find the fax in Inbound Docs and open it as a prescription (kroll_fax)
   POST /autofill         one Kroll step: patient | doctor | history | drug | sig | qty (_kroll_step)
   GET  /health           the app's "Local Helper Connected" light
 
@@ -32,6 +32,7 @@ import logging
 import os
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -54,6 +55,8 @@ except Exception:  # noqa: BLE001 - not Windows / already set
 
 from flask import Flask, jsonify, request
 
+import kroll_fax, kroll_rx, kroll_screen, kroll_text   # the Kroll driver (kroll_text, kroll_screen, kroll_rx, kroll_fax)
+
 try:
     import pyautogui
     import pyperclip
@@ -61,7 +64,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.37"
+VERSION = "1.5.39"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -391,8 +394,7 @@ def _new_drug(t: Typist, data: dict, term_override: str = "") -> str:
     t.press("f5")
     if SETTINGS.dry_run:
         return f"dry-run: would search Kroll's drugs for {term}"
-    import kroll_driver
-    if not kroll_driver.drug_search_ready():
+    if not kroll_rx.drug_search_ready():
         return "!Kroll's drug search (F5) did not open. Make sure the Rx Dropoff Form is open, then press this step again."
     t.hotkey("ctrl", "a")
     t.paste(term)
@@ -404,7 +406,7 @@ def _new_drug(t: Typist, data: dict, term_override: str = "") -> str:
     except ValueError:
         qty = 0.0
     generic = (data.get("drug_name") if not re.fullmatch(r"\d{8}", term) else "") or ""
-    res = kroll_driver.pick_drug(din, names, generic, data.get("strength", ""), qty, log=log.info)
+    res = kroll_rx.pick_drug(din, names, generic, data.get("strength", ""), qty, log=log.info)
     if res.get("ok"):
         if not res.get("closed"):
             return f"!Chose {res.get('row')} in Kroll's drug search and pressed Enter, but the search is still open: check Kroll."
@@ -426,8 +428,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             time.sleep(1.2)
         hits = None
         try:
-            import kroll_driver
-            hits = kroll_driver.patient_hits()
+            hits = kroll_screen.patient_hits()
         except Exception:  # noqa: BLE001 - reading the screen is optional
             pass
         if hits == 0:
@@ -447,8 +448,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 if not SETTINGS.dry_run:
                     time.sleep(1.2)
                 try:
-                    import kroll_driver
-                    hits = kroll_driver.patient_hits()
+                    hits = kroll_screen.patient_hits()
                 except Exception:  # noqa: BLE001
                     hits = None
                 if hits:
@@ -463,20 +463,19 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
             time.sleep(1.2)
         notes: list = []
         try:
-            import kroll_driver
             if not SETTINGS.dry_run:
                 # Important Patient Comment pop-ups: press OK on each (staff read the text in the step message and in Kroll).
                 deadline = time.monotonic() + 3.5
                 while time.monotonic() < deadline:
-                    if kroll_driver.comment_dialog_open():
-                        note = kroll_driver.read_and_close_comment(close=False)
+                    if kroll_screen.comment_dialog_open():
+                        note = kroll_screen.read_and_close_comment(close=False)
                         if note:
                             notes.append(note)
                         t.press("enter")           # OK, exactly as staff do (the pop-up's OK button has the focus)
                         time.sleep(0.7)
-                        if kroll_driver.comment_dialog_open():
-                            kroll_driver.read_and_close_comment()      # Enter did not close it: press its OK button instead
-                        if kroll_driver.comment_dialog_open():
+                        if kroll_screen.comment_dialog_open():
+                            kroll_screen.read_and_close_comment()      # Enter did not close it: press its OK button instead
+                        if kroll_screen.comment_dialog_open():
                             return ("!Kroll shows an Important Patient Comment that could not be closed. Press OK (and OK on any "
                                     "other), press Enter, then press the next step.")
                         deadline = time.monotonic() + 2.0      # another pop-up may follow
@@ -485,17 +484,17 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 t.press("enter")                  # leave the patient profile for the Rx Dropoff form, as staff do
                 time.sleep(1.2)
                 for _ in range(3):                # still on the profile (its lime OK button is visible)? Enter again
-                    if kroll_driver.profile_screen() is not True:
+                    if kroll_screen.profile_screen() is not True:
                         break
-                    if kroll_driver.comment_dialog_open():
-                        n2 = kroll_driver.read_and_close_comment(close=False)
+                    if kroll_screen.comment_dialog_open():
+                        n2 = kroll_screen.read_and_close_comment(close=False)
                         if n2:
                             notes.append(n2)
                         t.press("enter")
                         time.sleep(0.7)
                     t.press("enter")
                     time.sleep(1.2)
-                if kroll_driver.profile_screen() is True:
+                if kroll_screen.profile_screen() is True:
                     return ("!Kroll is still on the patient profile. Press OK / Enter there, then press the doctor step. "
                             "Nothing else was typed.")
         except Exception:  # noqa: BLE001 - reading the screen is optional
@@ -504,10 +503,9 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         return ("Patient opened. Check the name and date of birth in Kroll." + note_txt)
     if step == "history":
         try:
-            import kroll_driver
-            if kroll_driver.comment_dialog_open():
+            if kroll_screen.comment_dialog_open():
                 return "!Nothing typed: Kroll shows a patient comment pop-up. Press OK, then press this step again."
-            if kroll_driver.profile_screen() is True or kroll_driver.profile_open():
+            if kroll_screen.profile_screen() is True or kroll_screen.profile_open():
                 return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
@@ -518,8 +516,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         # nothing is typed: the helper reads the rows, clicks the drug's most recent Rx and presses Enter.
         names = [n for n in (data.get("history_names") or "").split("\n") if n]
         try:
-            import kroll_driver
-            res = kroll_driver.pick_from_history(names, data.get("drug_name", ""), data.get("strength", ""), log=log.info)
+            res = kroll_rx.pick_from_history(names, data.get("drug_name", ""), data.get("strength", ""), log=log.info)
         except Exception as exc:  # noqa: BLE001
             log.exception("history pick failed")
             return f"!Opened the patient's history but could not read it ({str(exc)[:60]}). Pick the drug there and press Enter."
@@ -535,7 +532,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         # Kroll does not expose this list to UI Automation. PharmFlow already knows (from Kroll's database) which product the
         # patient got: close the history (Esc, nothing changed) and take that product through the drug search by its DIN.
         try:
-            kroll_driver.close_profile()
+            kroll_rx.close_profile()
         except Exception:  # noqa: BLE001
             pass
         term = data.get("drug_search") or ""
@@ -547,24 +544,22 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         return "Kroll's history list cannot be read, so the same product was taken through the drug search: " + msg
     if step == "doctor":
         try:
-            import kroll_driver
             for _ in range(2):                                        # profile still open: typing here would change the address
-                if kroll_driver.profile_screen() is not True:
+                if kroll_screen.profile_screen() is not True:
                     break
-                if kroll_driver.comment_dialog_open():
-                    kroll_driver.read_and_close_comment()
+                if kroll_screen.comment_dialog_open():
+                    kroll_screen.read_and_close_comment()
                 t.press("enter")
                 time.sleep(1.2)
-            if kroll_driver.profile_screen() is True:
+            if kroll_screen.profile_screen() is True:
                 return "!Nothing typed: Kroll is still on the patient profile. Press OK / Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
     if step in ("doctor", "drug"):
         try:
-            import kroll_driver
-            if kroll_driver.comment_dialog_open():
+            if kroll_screen.comment_dialog_open():
                 return "!Nothing typed: Kroll shows a patient comment pop-up. Read it, press OK in Kroll, then press this step again."
-            if kroll_driver.profile_open():
+            if kroll_screen.profile_open():
                 return ("!Nothing typed: Kroll is showing the patient profile (address fields). Close it without saving "
                         "(Cancel / Esc), get back to the Rx Dropoff form, then press this step again.")
         except Exception:  # noqa: BLE001 - reading the screen is optional
@@ -575,16 +570,12 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         if not SETTINGS.dry_run:
             time.sleep(1.2)                       # the doctor search needs a moment to open before it takes typing
         n = None
-        try:
-            import kroll_driver
-        except Exception:  # noqa: BLE001
-            kroll_driver = None
         # Kroll's own rule (tooltip on the doctor search): a licence is typed as "#<licence>" in the main box. With
         # "Advanced" ticked the typing went into the Address box and nothing was found, so untick it first.
         for text in ("#" + lic, lic):
-            if kroll_driver is not None and not SETTINGS.dry_run:
+            if not SETTINGS.dry_run:
                 try:
-                    kroll_driver.doctor_search_ready()
+                    kroll_rx.doctor_search_ready()
                 except Exception:  # noqa: BLE001
                     pass
             t.hotkey("ctrl", "a")
@@ -596,7 +587,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 break
             time.sleep(1.5)
             try:
-                n = kroll_driver.patient_hits() if kroll_driver is not None else None   # same "N Records Found" counter
+                n = kroll_screen.patient_hits()   # same "N Records Found" counter
             except Exception:  # noqa: BLE001
                 n = None
             if n:
@@ -611,7 +602,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         t.press("enter")
         time.sleep(1.0)
         try:
-            if kroll_driver is not None and kroll_driver.patient_hits():
+            if kroll_screen.patient_hits():
                 t.press("enter")
                 time.sleep(0.8)
         except Exception:  # noqa: BLE001
@@ -628,8 +619,7 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
         found = False
         if not SETTINGS.dry_run:
             try:
-                import kroll_driver
-                found = kroll_driver.focus_form_field(labels)
+                found = kroll_rx.focus_form_field(labels)
             except Exception:  # noqa: BLE001
                 found = False
         what = "Sig" if step == "sig" else "Quantity"
@@ -830,7 +820,6 @@ def kroll_open_fax():
             pythoncom.CoInitialize()
         except Exception:  # noqa: BLE001
             pass
-        import kroll_driver
         t0 = time.monotonic()
         marks: list = [("find list", 0.0)]        # (stage, start second): each stage's time is shown, so slow parts are visible
 
@@ -850,29 +839,29 @@ def kroll_open_fax():
                 if t.startswith(key):
                     mark(name)
 
-        kroll_driver.show_kroll()                 # the browser is in front after pressing Do it; a minimised Kroll hides its list
+        kroll_screen.show_kroll()                 # the browser is in front after pressing Do it; a minimised Kroll hides its list
         rows = []
         for _ in range(4):
-            rows = kroll_driver.read_fax_rows()
+            rows = kroll_screen.read_fax_rows()
             if rows:
                 break
             time.sleep(0.8)
         if not rows:
-            log.info("open-fax: no fax rows (%s)", kroll_driver.LAST_GRID_NOTE)
+            log.info("open-fax: no fax rows (%s)", kroll_screen.LAST_GRID_NOTE)
             return jsonify({"status": "error", "message": "Open Kroll on Inbound Docs (Show: Pending) first - the fax list was not found. "
-                                                          f"({kroll_driver.LAST_GRID_NOTE})"}), 409
+                                                          f"({kroll_screen.LAST_GRID_NOTE})"}), 409
         log.info("open-fax: received=%r sender=%r; Kroll lists %s", received, sender, "; ".join(f"{r['date']} {r['desc']}" for r in rows))
-        m = kroll_driver.match_row([{"date": r["date"], "desc": r["desc"]} for r in rows], received, sender)
+        m = kroll_text.match_row([{"date": r["date"], "desc": r["desc"]} for r in rows], received, sender)
         if not m["ok"]:
             return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}{took()}"}), 409
         log.info("open-fax: matched row date=%r desc=%r tie=%s", m["row"]["date"], m["row"]["desc"], m.get("tie"))
         row = next(r for r in rows if r["date"] == m["row"]["date"] and r["desc"] == m["row"]["desc"])
-        res = kroll_driver.open_fax_as_prescription(row, log=stage_log)
+        res = kroll_fax.open_fax_as_prescription(row, log=stage_log)
         log.info("open-fax: timing%s", took())
         if not res["ok"]:
             return jsonify({"status": "error", "message": f"{res['step']}: {res['error']}{took()}"}), 409
-        if getattr(kroll_driver, "LAST_OPEN_NOTE", ""):
-            return jsonify({"status": "ok", "message": "Rx Dropoff Form is open." + kroll_driver.LAST_OPEN_NOTE + took()})
+        if kroll_fax.LAST_OPEN_NOTE:
+            return jsonify({"status": "ok", "message": "Rx Dropoff Form is open." + kroll_fax.LAST_OPEN_NOTE + took()})
         if m.get("tie"):
             return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. {m['tie']} faxes from this sender arrived in the same minute: "
                                                        "check that the fax shown in Kroll is for this patient." + took()})
@@ -952,6 +941,32 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
 
 
+def check_files(new_files: Dict[str, bytes]) -> None:
+    """Test an update before it goes live (raises if it is broken).
+
+    The new files are put in a scratch folder next to copies of every other module, under their real names, and the new
+    helper is started there with --selfcheck, which loads every module it uses. So a split into several files is
+    tested as a whole, never the new main file against the old modules.
+    """
+    folder = BASE_DIR / "_update_check"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    try:
+        for p in BASE_DIR.glob("*.py"):
+            if MODULE_NAME.match(p.name) and p.name not in new_files:
+                shutil.copy2(p, folder / p.name)
+        for name, raw in new_files.items():
+            (folder / name).write_bytes(raw)
+        for p in folder.glob("*.py"):
+            py_compile.compile(str(p), doraise=True)
+        chk = subprocess.run([sys.executable, str(folder / "workstation_helper.py"), "--selfcheck"], cwd=str(folder),
+                             capture_output=True, text=True, timeout=120)
+        if chk.returncode != 0:
+            raise RuntimeError((chk.stdout + chk.stderr).strip()[-300:])
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def check_update() -> bool:
     """Download changed helper files, test them, swap them in and restart. True = restarting."""
     if not SETTINGS.auto_update:
@@ -981,31 +996,24 @@ def check_update() -> bool:
         return False
     restarting = False
     try:
+        try:
+            check_files(new_files)
+        except Exception as exc:  # noqa: BLE001
+            log.error("Update rejected, staying on %s: %s", VERSION, exc)
+            return False
         staged = {}
         for name, raw in new_files.items():
             tmp = BASE_DIR / (name[:-3] + ".new.py")
             tmp.write_bytes(raw)
             staged[name] = tmp
-        try:
-            for tmp in staged.values():
-                py_compile.compile(str(tmp), doraise=True)
-            main_new = staged.get("workstation_helper.py")
-            if main_new is not None:
-                chk = subprocess.run([sys.executable, str(main_new), "--selfcheck"], cwd=str(BASE_DIR), capture_output=True, text=True, timeout=120)
-                if chk.returncode != 0:
-                    raise RuntimeError((chk.stdout + chk.stderr).strip()[-300:])
-        except Exception as exc:  # noqa: BLE001
-            log.error("Update rejected, staying on %s: %s", VERSION, exc)
-            for tmp in staged.values():
-                tmp.unlink(missing_ok=True)
-            return False
         backups = []
         for name, tmp in staged.items():
             cur = BASE_DIR / name
             if cur.exists():
                 (BASE_DIR / (name[:-3] + ".prev.py")).write_bytes(cur.read_bytes())
                 backups.append(name)
-        PENDING_UPDATE.write_text(json.dumps({"from": VERSION, "files": backups, "boots": 0}))
+        created = [n for n in staged if n not in backups]
+        PENDING_UPDATE.write_text(json.dumps({"from": VERSION, "files": backups, "created": created, "boots": 0}))
         for name, tmp in staged.items():
             os.replace(tmp, BASE_DIR / name)
         log.info("Helper updated from %s. Restarting.", VERSION)
@@ -1050,6 +1058,8 @@ def update_guard() -> None:
             prev = BASE_DIR / (name[:-3] + ".prev.py")
             if prev.exists():
                 os.replace(prev, BASE_DIR / name)
+        for name in info.get("created", []):                  # files the update added, which the old version never had
+            (BASE_DIR / name).unlink(missing_ok=True)
         PENDING_UPDATE.unlink(missing_ok=True)
         log.error("Update did not start cleanly: went back to the previous version")
         _restart()

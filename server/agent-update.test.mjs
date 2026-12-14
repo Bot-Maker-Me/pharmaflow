@@ -39,12 +39,19 @@ test("helper: serves only the files that differ, no key needed", async () => {
     await handler({ method: "GET", headers: {}, query }, res); process.env = old; return JSON.parse(body);
   };
   const h = (f) => createHash("sha256").update(readFileSync("helper/" + f)).digest("hex");
-  const all = await one({ app: "helper", version: "1.4.0", shas: "" });
-  assert.equal(all.update, true); assert.deepEqual(all.files.map((f) => f.name).sort(), ["kroll_driver.py", "workstation_helper.py"]);
-  const same = await one({ app: "helper", version: "1.5.0", shas: `workstation_helper.py:${h("workstation_helper.py")},kroll_driver.py:${h("kroll_driver.py")}` });
+  const SPLIT = ["kroll_driver.py", "kroll_fax.py", "kroll_rx.py", "kroll_screen.py", "kroll_text.py", "workstation_helper.py"];
+  // Older than the bridge (1.5.38): the frozen single-file helper first, never the split.
+  const old = await one({ app: "helper", version: "1.5.37", shas: "" });
+  assert.equal(old.update, true); assert.equal(old.latest, "1.5.38");
+  assert.deepEqual(old.files.map((f) => f.name).sort(), ["kroll_driver.py", "workstation_helper.py"]);
+  // The bridge itself: gets every part of the split.
+  const bridged = await one({ app: "helper", version: "1.5.38", shas: `workstation_helper.py:${h("bridge/workstation_helper.py")},kroll_driver.py:${h("bridge/kroll_driver.py")}` });
+  assert.deepEqual(bridged.files.map((f) => f.name).sort(), SPLIT);
+  const current = SPLIT.map((f) => `${f}:${h(f)}`).join(",");
+  const same = await one({ app: "helper", version: "1.5.39", shas: current });
   assert.equal(same.update, false);
-  const part = await one({ app: "helper", version: "1.5.0", shas: `workstation_helper.py:${h("workstation_helper.py")},kroll_driver.py:0` });
-  assert.deepEqual(part.files.map((f) => f.name), ["kroll_driver.py"]);
+  const part = await one({ app: "helper", version: "1.5.39", shas: current.replace(/kroll_rx\.py:[0-9a-f]+/, "kroll_rx.py:0") });
+  assert.deepEqual(part.files.map((f) => f.name), ["kroll_rx.py"]);
   assert.equal((await one({ app: "helper", version: "1.4.0", shas: "" }, { HELPER_UPDATE_PAUSED: "all" })).update, false);
   assert.equal((await one({ app: "helper", version: "9.0.0", shas: "" })).update, false);
 });

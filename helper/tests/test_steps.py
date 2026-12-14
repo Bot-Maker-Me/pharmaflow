@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from . import _env  # noqa: F401
-import kroll_driver as k
+k = _env.Everywhere(*_env.KROLL)
 import workstation_helper as w
 
 
@@ -98,3 +98,32 @@ class UpdateNames(unittest.TestCase):
     def test_only_plain_module_names_are_accepted(self):
         ok = [n for n in ("kroll_driver.py", "fax_open.py", "../x.py", "a.prev.py", "a.new.py", "X.py", "c:\\x.py") if w.MODULE_NAME.match(n)]
         self.assertEqual(ok, ["kroll_driver.py", "fax_open.py"])
+
+
+class UpdateCheck(unittest.TestCase):
+    """check_files: an update is tested as a whole (new files + every other module) before anything is swapped in."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "workstation_helper.py").write_text("import kroll_driver\n")
+        (self.dir / "kroll_driver.py").write_text("OLD = 1\n")
+        (self.dir / "kroll_driver.prev.py").write_text("this backup is not a module (\n")
+
+    def check(self, **files):
+        with mock.patch.object(w, "BASE_DIR", self.dir):
+            w.check_files({n.replace("__", "."): t.encode() for n, t in files.items()})
+
+    def test_a_complete_split_passes(self):
+        self.check(workstation_helper__py="import kroll_screen, kroll_driver\nassert kroll_screen.NEW\n", kroll_screen__py="NEW = 1\n")
+        self.assertFalse((self.dir / "_update_check").exists())          # the scratch folder is cleaned up
+        self.assertEqual((self.dir / "kroll_driver.py").read_text(), "OLD = 1\n")   # nothing live was touched
+
+    def test_a_missing_module_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self.check(workstation_helper__py="import kroll_screen\n")
+
+    def test_a_broken_module_is_refused(self):
+        with self.assertRaises(Exception):
+            self.check(workstation_helper__py="import kroll_screen\n", kroll_screen__py="def broken(:\n")

@@ -1,7 +1,7 @@
 @echo off
 title PharmFlow - test: open the newest pending fax in Kroll (stops at the Rx Dropoff Form)
 cd /d C:\PharmFlow\helper
-copy /Y "%~dp0..\kroll_driver.py" "C:\PharmFlow\helper\kroll_driver.py" >nul
+copy /Y "%~dp0..\kroll_*.py" "C:\PharmFlow\helper\" >nul
 echo  Installing a small tool (needs internet)...
 ".venv\Scripts\python.exe" -m pip install -q pywinauto psutil Pillow
 echo.

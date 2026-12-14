@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Raise the patch number of AGENT_CODE_VERSION / VERSION when flow.py or workstation_helper.py (or kroll_driver.py) changed
+"""Raise the patch number of AGENT_CODE_VERSION / VERSION when an agent file (flow.py, agent_*.py) or a helper file
+(workstation_helper.py, kroll_*.py) changed
 and the number was not raised by hand. Run by the git pre-commit hook. The cloud only sends an update when the version is not older."""
+import fnmatch
 import re
 import subprocess
 import sys
 
-# bundle -> (file holding the version, regex of the version line, files that belong to the bundle)
+# bundle -> (file holding the version, regex of the version line, file patterns that belong to the bundle)
 BUNDLES = [
-    ("helper/flow.py", r'^(AGENT_CODE_VERSION\s*=\s*")([\d.]+)(")', ["helper/flow.py"]),
-    ("helper/workstation_helper.py", r'^(VERSION\s*=\s*")([\d.]+)(")', ["helper/workstation_helper.py", "helper/kroll_driver.py"]),
+    ("helper/flow.py", r'^(AGENT_CODE_VERSION\s*=\s*")([\d.]+)(")', ["helper/flow.py", "helper/agent_*.py"]),
+    ("helper/workstation_helper.py", r'^(VERSION\s*=\s*")([\d.]+)(")', ["helper/workstation_helper.py", "helper/kroll_*.py"]),
 ]
 
 
@@ -20,7 +22,7 @@ def git(*a):
 def main() -> int:
     changed = (git("diff", "--cached", "--name-only") or "").split()
     for vfile, rx, members in BUNDLES:
-        if not any(m in changed for m in members):
+        if not any(fnmatch.fnmatch(c, m) for c in changed for m in members):
             continue
         head = git("show", f"HEAD:{vfile}")
         cur = open(vfile, encoding="utf-8").read()

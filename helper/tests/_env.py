@@ -33,3 +33,38 @@ def fake_pywinauto(click=None, keys=None):
     """sys.modules entries for pywinauto with a recording mouse/keyboard (use with mock.patch.dict(sys.modules, ...))."""
     mouse = types.SimpleNamespace(click=click or (lambda button, coords: None))
     return {"pywinauto": types.SimpleNamespace(mouse=mouse), "pywinauto.keyboard": types.SimpleNamespace(send_keys=keys or (lambda k, **kw: None))}
+
+
+class Everywhere:
+    """Several modules seen as one: tests patch `k.snapshot` as if the Kroll driver were still one file.
+
+    Reading a name finds it in the first module that has it; setting it sets it in EVERY module that has it (a part
+    that did `from kroll_screen import snapshot` holds its own copy of the name, and must see the stand-in too).
+    """
+
+    def __init__(self, *names):
+        import importlib
+        object.__setattr__(self, "_mods", [importlib.import_module(n) for n in names])
+
+    @property
+    def __dict__(self):                       # unittest.mock reads target.__dict__ to restore a patched name afterwards
+        merged = {}
+        for m in reversed(object.__getattribute__(self, "_mods")):
+            merged.update(vars(m))
+        return merged
+
+    def __getattr__(self, name):
+        for m in object.__getattribute__(self, "_mods"):
+            if hasattr(m, name):
+                return getattr(m, name)
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        hit = [m for m in object.__getattribute__(self, "_mods") if hasattr(m, name)]
+        if not hit:
+            raise AttributeError(name)
+        for m in hit:
+            setattr(m, name, value)
+
+
+KROLL = ("kroll_text", "kroll_screen", "kroll_rx", "kroll_fax", "kroll_driver")
