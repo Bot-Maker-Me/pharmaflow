@@ -7,8 +7,8 @@
  * is not older, and updates are not paused for that store. So: push to main = every pharmacy updates itself.
  *
  * Several files: the agent also sends mods=<name:sha,...> (its other .py files) and gets `modules` for the files in
- * AGENT_MODULES that differ, so flow.py can be split into modules later. Agents that send no `mods` get exactly the old
- * single-file answer (never an endless update loop on an old agent).
+ * AGENT_MODULES (agent_*.py) that differ. Agents that send no `mods` (older than 1.4.22) cannot install modules and get
+ * no update (never an endless update loop on an old agent).
  *
  * Workstation helper: GET /api/agent-update?app=helper&shas=<name:sha,name:sha>&version=<v>  (no key: the workstation PCs hold no
  * secret, and the files served contain none). Answers with the files in HELPER_FILES that differ (helpers older than
@@ -54,7 +54,9 @@ const HELPER_FILES = ["workstation_helper.py", "kroll_text.py", "kroll_screen.py
 // (the Vercel log line "helper update check" shows the versions that still ask).
 const BRIDGE_VERSION = "1.5.38";
 const BRIDGE_FILES = ["workstation_helper.py", "kroll_driver.py"];
-const AGENT_MODULES = [];                                              // the same for the agent (flow.py is still one file)
+// The agent's parts next to flow.py (see the map at the top of helper/flow.py).
+const AGENT_MODULES = ["agent_base.py", "agent_store.py", "agent_images.py", "agent_kroll.py", "agent_cloud.py",
+  "agent_learning.py", "agent_match.py", "agent_update.py"];
 const shasOf = (v) => Object.fromEntries(String(v || "").split(",").map((x) => x.split(":")).filter((x) => x.length === 2));
 const fileOf = (name, dir = "helper") => {
   const buf = readFileSync(path.join(process.cwd(), dir, name));

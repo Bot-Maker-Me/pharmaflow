@@ -55,6 +55,7 @@ for %%F in (flow.py setup_server.py config.ini.example requirements.txt install_
   )
   copy /Y "!SRCF!" "%DEST%\%%F" >nul
 )
+copy /Y "%~dp0..\agent_*.py" "%DEST%\" >nul
 
 cd /d "%DEST%"
 if not exist ".venv\Scripts\python.exe" %PY% -m venv .venv

@@ -35,7 +35,9 @@ if errorlevel 1 (
   pause
   exit /b
 )
-echo  New flow.py copied. Restarting the agent...
+rem The agent's parts (agent_*.py) live next to flow.py.
+for %%D in ("%SRC%") do copy /Y "%%~dpDagent_*.py" "%AGENT%\" >nul
+echo  New flow.py and agent_*.py copied. Restarting the agent...
 schtasks /end /tn "PharmFlow Agent" >nul 2>nul
 taskkill /F /IM python.exe >nul 2>nul
 timeout /t 3 /nobreak >nul

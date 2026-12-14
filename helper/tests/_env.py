@@ -68,3 +68,4 @@ class Everywhere:
 
 
 KROLL = ("kroll_text", "kroll_screen", "kroll_rx", "kroll_fax", "kroll_driver")
+AGENT = ("flow", "agent_base", "agent_store", "agent_images", "agent_kroll", "agent_cloud", "agent_learning", "agent_match", "agent_update")

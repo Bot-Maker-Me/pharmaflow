@@ -16,19 +16,22 @@ const run = async (query, env = {}, key = KEY) => {
   Object.assign(process.env, old);
   return { status, body: JSON.parse(body) };
 };
-const sha = createHash("sha256").update(readFileSync("helper/flow.py")).digest("hex");
+const shaOf = (f) => createHash("sha256").update(readFileSync("helper/" + f)).digest("hex");
+const sha = shaOf("flow.py");
+const PARTS = ["agent_base.py", "agent_cloud.py", "agent_images.py", "agent_kroll.py", "agent_learning.py", "agent_match.py", "agent_store.py", "agent_update.py"];
+const allMods = PARTS.map((f) => `${f}:${shaOf(f)}`).join(",");
 
 test("version compare", () => { assert.equal(cmpVersion("1.4.0", "1.10.0"), -1); assert.equal(cmpVersion("1.4.0", "1.4.0"), 0); });
 test("wrong key is refused", async () => { assert.equal((await run({}, {}, "x".repeat(32))).status, 405); });
-test("same file: nothing to update", async () => { const r = await run({ sha, version: "1.4.0" }); assert.equal(r.body.update, false); });
+test("same files: nothing to update", async () => { const r = await run({ sha, version: "1.4.22", mods: allMods }); assert.equal(r.body.update, false); });
 test("different file: sends it", async () => {
-  const r = await run({ sha: "0", version: "1.3.0", store_id: "a" });
+  const r = await run({ sha: "0", version: "1.4.22", store_id: "a", mods: allMods });
   assert.equal(r.body.update, true); assert.equal(createHash("sha256").update(Buffer.from(r.body.content_b64, "base64")).digest("hex"), r.body.sha);
 });
 test("paused store and pilot ring", async () => {
-  assert.equal((await run({ sha: "0", version: "1.3.0", store_id: "a" }, { AGENT_UPDATE_PAUSED: "a" })).body.update, false);
-  assert.equal((await run({ sha: "0", version: "1.3.0", store_id: "b" }, { AGENT_UPDATE_ONLY: "a" })).body.update, false);
-  assert.equal((await run({ sha: "0", version: "1.3.0", store_id: "a" }, { AGENT_UPDATE_ONLY: "a" })).body.update, true);
+  assert.equal((await run({ sha: "0", version: "1.4.22", store_id: "a", mods: "" }, { AGENT_UPDATE_PAUSED: "a" })).body.update, false);
+  assert.equal((await run({ sha: "0", version: "1.4.22", store_id: "b", mods: "" }, { AGENT_UPDATE_ONLY: "a" })).body.update, false);
+  assert.equal((await run({ sha: "0", version: "1.4.22", store_id: "a", mods: "" }, { AGENT_UPDATE_ONLY: "a" })).body.update, true);
 });
 test("never sends an older agent", async () => { assert.equal((await run({ sha: "0", version: "9.0.0" })).body.update, false); });
 
@@ -56,12 +59,13 @@ test("helper: serves only the files that differ, no key needed", async () => {
   assert.equal((await one({ app: "helper", version: "9.0.0", shas: "" })).update, false);
 });
 
-// Multi-file updates: an agent that reports its modules gets the same answer while flow.py is still one file,
-// and an old agent that sends no `mods` keeps the exact single-file answer.
-test("agent with mods: nothing changed means no update, changed flow.py still comes", async () => {
-  assert.equal((await run({ sha, version: "1.4.0", mods: "other.py:abc" })).body.update, false);
-  const r = await run({ sha: "0", version: "1.3.0", mods: "" });
-  assert.equal(r.body.update, true);
-  assert.ok(r.body.content_b64);
-  assert.deepEqual(r.body.modules, []);
+// Multi-file updates: flow.py + agent_*.py. An agent that sends no `mods` (older than 1.4.22) cannot install them.
+test("agent parts: a new agent gets every part, only changed parts later, an old agent gets nothing", async () => {
+  const first = await run({ sha: "0", version: "1.4.23", mods: "" });
+  assert.equal(first.body.update, true); assert.ok(first.body.content_b64);
+  assert.deepEqual(first.body.modules.map((m) => m.name).sort(), PARTS);
+  const one = await run({ sha, version: "1.4.24", mods: allMods.replace(/agent_kroll\.py:[0-9a-f]+/, "agent_kroll.py:0") });
+  assert.equal(one.body.content_b64, undefined); assert.deepEqual(one.body.modules.map((m) => m.name), ["agent_kroll.py"]);
+  const old = await run({ sha: "0", version: "1.4.21" });
+  assert.equal(old.body.update, false); assert.ok(old.body.needs);
 });

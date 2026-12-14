@@ -6,8 +6,8 @@ import types
 import unittest
 from unittest import mock
 
-from . import _env  # noqa: F401
-import flow
+from . import _env
+flow = _env.Everywhere(*_env.AGENT)
 
 
 try:
@@ -126,10 +126,10 @@ class SelfUpdate(unittest.TestCase):
         cloud = types.SimpleNamespace(session=types.SimpleNamespace(get=lambda url, timeout, params: sent.update(params) or resp),
                                       _sibling=lambda name: name)
         check = types.SimpleNamespace(returncode=0 if selfcheck_ok else 1, stdout="", stderr="boom")
-        with mock.patch.object(flow, "__file__", str(self.me)), mock.patch.object(flow, "BASE_DIR", self.dir), \
+        with mock.patch.object(flow, "BASE_DIR", self.dir), \
                 mock.patch.object(flow, "PENDING_UPDATE", self.dir / "update_pending.json"), \
                 mock.patch.object(flow.subprocess, "run", lambda *a, **k: check), mock.patch.object(flow.sys, "platform", "linux"):
-            done = flow.self_update(types.SimpleNamespace(store_id="s"), cloud, logging.getLogger("t"))
+            done = flow.self_update(types.SimpleNamespace(store_id="s"), cloud, logging.getLogger("t"), flow.AGENT_CODE_VERSION)
         return done, sent
 
     def test_modules_and_flow_swapped_in(self):
