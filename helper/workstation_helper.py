@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.31"
+VERSION = "1.5.32"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -831,7 +831,7 @@ def kroll_open_fax():
             log.info("open-fax:   row %d: date=%r desc=%r", i, r["date"], r["desc"])
         m = kroll_driver.match_row([{"date": r["date"], "desc": r["desc"]} for r in rows], received, sender)
         if not m["ok"]:
-            return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}"}), 409
+            return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}{took()}"}), 409
         log.info("open-fax: matched row date=%r desc=%r tie=%s", m["row"]["date"], m["row"]["desc"], m.get("tie"))
         row = next(r for r in rows if r["date"] == m["row"]["date"] and r["desc"] == m["row"]["desc"])
         res = kroll_driver.open_fax_as_prescription(row, log=stage_log)
@@ -843,6 +843,9 @@ def kroll_open_fax():
         if m.get("tie"):
             return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. {m['tie']} faxes from this sender arrived in the same minute: "
                                                        "check that the fax shown in Kroll is for this patient." + took()})
+        if m.get("far"):
+            return jsonify({"status": "ok", "message": f"Rx Dropoff Form is open. Kroll's time for this fax differs by {m['far']} min "
+                                                       "(same sender): check the patient on the fax in Kroll." + took()})
         return jsonify({"status": "ok", "message": "Rx Dropoff Form is open" + took()})
     except ImportError:
         return jsonify({"status": "error", "message": "Automatic opening needs: pip install pywinauto psutil (run Install-Client-PC.bat again)"}), 503

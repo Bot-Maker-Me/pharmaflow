@@ -51,26 +51,44 @@ def digits(text: str) -> List[str]:
     return re.findall(r"\d{7,}", text or "")
 
 
+def sender_number(text: str) -> str:
+    """The SENDER's number in a fax description: '19052251269 (14504977782)' -> 5225... (the first number; the one in brackets
+    can be the fax service's line, shared by many faxes). 'Unite (19056879338)' -> the bracket number (no number before it)."""
+    t = re.sub(r"^\s*fax\s+", "", text or "", flags=re.I)
+    d = digits(t.split("(")[0]) or digits(t)
+    return d[0][-10:] if d else ""
+
+
 def match_row(rows: List[Dict[str, str]], received_label: str, from_label: str) -> Dict[str, Any]:
     """Pick the list row for one fax: a shared phone number and a close time. The list shows no seconds and its time can
     be a minute or two off the database time, so a row with the same phone number may differ by up to 3 minutes; a row
     matched on time alone (unknown sender) must be within a minute. The closest row wins; a tie needs a person."""
     want = parse_kroll_dt(received_label)
-    nums = set(digits(from_label))
+    sender = sender_number(from_label)
+    nums = {sender} if sender else set()
     hits = []
     for r in rows:
         got = parse_kroll_dt(r.get("date", ""))
         if not (want and got):
             continue
         gap = abs((got - want).total_seconds())
-        same_phone = bool(nums and nums & set(digits(r.get("desc", ""))))
+        same_phone = bool(sender and sender == sender_number(r.get("desc", "")))
         unknown = "unknown" in r.get("desc", "").lower()
-        if same_phone and gap <= 180:
+        # Same sender: the database time is when the fax finished arriving, Kroll's list shows when it started, so a long
+        # multi-page fax can differ by several minutes. Up to 10 minutes; the closest row wins and the Sort Pages date check
+        # after F2 still guards the choice. Unknown sender (time only): 3 minutes.
+        if same_phone and gap <= 600:
             hits.append((gap, r))
-        elif (not nums or unknown) and gap <= 60:
+        elif (not nums or unknown) and gap <= 180:
             hits.append((gap, r))
     if not hits:
-        return {"ok": False, "error": "no matching fax in Kroll's list"}
+        near = sorted(((abs((parse_kroll_dt(r.get("date", "")) - want).total_seconds()) if want and parse_kroll_dt(r.get("date", "")) else 1e9, r)
+                       for r in rows), key=lambda h: h[0])[:3]
+        same = [r for r in rows if sender and sender == sender_number(r.get("desc", ""))]
+        seen = ", ".join(f"{r.get('date')} {r.get('desc', '')[:24]}" for _, r in near)
+        return {"ok": False, "error": (f"looking for {received_label} from {from_label or 'unknown sender'}; Kroll's Pending list has "
+                                       f"{len(rows)} faxes, {len(same)} from that number. Closest in time: {seen or 'none'}. "
+                                       "If the fax was already processed in Kroll it is no longer in Pending.")}
     hits.sort(key=lambda h: h[0])
     if len(hits) > 1 and abs(hits[0][0] - hits[1][0]) < 20:
         # Kroll's list drops the seconds, so its minute is the fax time cut down to the minute: prefer that row.
@@ -81,6 +99,8 @@ def match_row(rows: List[Dict[str, str]], received_label: str, from_label: str) 
         # Still several rows from the same sender in the same minute (two pages / the same fax sent twice): open the
         # first and tell staff to check the patient on the fax image.
         return {"ok": True, "row": (exact or hits)[0][1], "tie": len(exact or hits)}
+    if hits[0][0] > 180:
+        return {"ok": True, "row": hits[0][1], "far": int(hits[0][0] // 60)}
     return {"ok": True, "row": hits[0][1]}
 
 
@@ -415,7 +435,46 @@ def _text(c: Any) -> str:
         return ""
 
 
+def _grid_rows_fast(grid: Any) -> List[Dict[str, Any]]:
+    """The whole list (rows and their first cells) in ONE UIA call via a cached subtree, instead of a call per cell."""
+    from pywinauto.uia_defines import IUIA
+    from pywinauto.controls.uiawrapper import UIAWrapper
+    from pywinauto.uia_element_info import UIAElementInfo
+    iuia = IUIA()
+    req = iuia.iuia.CreateCacheRequest()
+    for prop in (iuia.UIA_dll.UIA_NamePropertyId, iuia.UIA_dll.UIA_AutomationIdPropertyId, iuia.UIA_dll.UIA_ValueValuePropertyId):
+        req.AddProperty(prop)
+    req.TreeScope = iuia.tree_scope["subtree"]
+    el = grid.element_info.element.BuildUpdatedCache(req)
+    kids = el.GetCachedChildren()
+    rows: List[Dict[str, Any]] = []
+    for i in range(kids.Length if kids else 0):
+        r = kids.GetElement(i)
+        if not (r.CachedAutomationId or "").startswith("Row "):
+            continue
+        cells = r.GetCachedChildren()
+        vals = []
+        for j in range(min(cells.Length if cells else 0, 3)):
+            c = cells.GetElement(j)
+            v = c.CachedName or ""
+            if not v:
+                try:
+                    v = c.GetCachedPropertyValue(iuia.UIA_dll.UIA_ValueValuePropertyId) or ""
+                except Exception:  # noqa: BLE001
+                    v = ""
+            vals.append(str(v).strip())
+        if len(vals) >= 2:
+            rows.append({"date": vals[0], "desc": vals[1], "ctrl": UIAWrapper(UIAElementInfo(r))})
+    return rows
+
+
 def _grid_rows(grid: Any) -> List[Dict[str, Any]]:
+    try:
+        fast = _grid_rows_fast(grid)
+        if any(parse_kroll_dt(r["date"]) for r in fast):
+            return fast
+    except Exception:  # noqa: BLE001
+        pass
     rows: List[Dict[str, Any]] = []
     try:
         kids = grid.children()
@@ -425,7 +484,7 @@ def _grid_rows(grid: Any) -> List[Dict[str, Any]]:
         try:
             if not (r.element_info.automation_id or "").startswith("Row "):
                 continue
-            cells = [_text(k) for k in r.children()]
+            cells = [_text(k) for k in r.children()[:2]]
         except Exception:  # noqa: BLE001
             continue
         if len(cells) >= 2:
