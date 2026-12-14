@@ -25,6 +25,7 @@ export interface HelperPayload {
     /** History step only: Kroll's names for this product (the chosen DIN first) and one unit's strength, to find its row. */
     history_names?: string[];
     strength?: string;
+    drug_search?: string;
     /** Sent by "Do it": the helper never types into an unknown box (it stops instead). */
     auto?: boolean;
   };
@@ -130,6 +131,8 @@ export function buildStepPayload(
       drug_name: (step === "history" ? drugNameTerm(med) : drugSearchTerm(med)) || base.data.drug_name,
       history_names: [...new Set(names)].slice(0, 8),
       strength: med?.strength ?? "",
+      // History step: when Kroll's history list cannot be read, the helper takes the same product through the drug search.
+      drug_search: drugSearchTerm(med),
     };
   }
   if (opts?.auto) base.data = { ...base.data, auto: true };

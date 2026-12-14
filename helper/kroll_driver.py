@@ -441,10 +441,175 @@ def profile_grid(win: Any) -> Optional[Any]:
     return None
 
 
-def pick_from_history(names: List[str], generic: str, strength: str, log=print) -> Dict[str, Any]:
-    """In the open Patient Profile: find this drug's most recent Rx (top of the list first, paging down), click it and press
-    Enter. NEVER types text here (letters are commands in this window: I = inactivate, F = refill, D = detail)."""
+# ---------- One-call snapshot of a Kroll window ----------
+# Walking Kroll's controls one by one costs a Windows round trip per control (seconds). One UIA call with a cache request
+# returns the whole tree with names, types, rectangles and checkbox states; everything below reads that snapshot.
+_CT = {}
+
+
+def _ct(name: str) -> int:
+    if not _CT:
+        try:
+            from pywinauto.uia_defines import IUIA
+            d = IUIA().UIA_dll
+            for k in ("Edit", "CheckBox", "DataItem", "ListItem", "Text", "Custom", "Table", "DataGrid", "List", "Window", "Pane"):
+                _CT[k] = int(getattr(d, f"UIA_{k}ControlTypeId"))
+        except Exception:  # noqa: BLE001
+            pass
+    return _CT.get(name, -1)
+
+
+def snapshot(win: Any, max_nodes: int = 8000) -> Optional[Dict[str, Any]]:
+    """The window's whole control tree in ONE UIA call: {name, ct, id, rect, toggle, kids}. None = not available."""
+    try:
+        from pywinauto.uia_defines import IUIA
+        iuia = IUIA()
+        d = iuia.UIA_dll
+        req = iuia.iuia.CreateCacheRequest()
+        for prop in (d.UIA_NamePropertyId, d.UIA_ControlTypePropertyId, d.UIA_AutomationIdPropertyId,
+                     d.UIA_BoundingRectanglePropertyId, d.UIA_ValueValuePropertyId, d.UIA_ToggleToggleStatePropertyId,
+                     d.UIA_IsOffscreenPropertyId):
+            req.AddProperty(prop)
+        req.TreeScope = iuia.tree_scope["subtree"]
+        root = win.element_info.element.BuildUpdatedCache(req)
+    except Exception:  # noqa: BLE001
+        return None
+    count = [0]
+
+    def node(el: Any) -> Dict[str, Any]:
+        count[0] += 1
+        try:
+            r = el.CachedBoundingRectangle
+            rect = (int(r.left), int(r.top), int(r.right), int(r.bottom))
+        except Exception:  # noqa: BLE001
+            rect = (0, 0, 0, 0)
+        name = ""
+        try:
+            name = str(el.CachedName or "")
+        except Exception:  # noqa: BLE001
+            pass
+        value = ""
+        try:
+            value = str(el.GetCachedPropertyValue(d.UIA_ValueValuePropertyId) or "")
+        except Exception:  # noqa: BLE001
+            pass
+        toggle = None
+        try:
+            toggle = int(el.GetCachedPropertyValue(d.UIA_ToggleToggleStatePropertyId))
+        except Exception:  # noqa: BLE001
+            pass
+        offscreen = False
+        try:
+            offscreen = bool(el.GetCachedPropertyValue(d.UIA_IsOffscreenPropertyId))
+        except Exception:  # noqa: BLE001
+            pass
+        n = {"name": name.strip(), "value": value.strip(), "ct": int(el.CachedControlType or 0), "id": str(el.CachedAutomationId or ""),
+             "rect": rect, "toggle": toggle, "off": offscreen, "kids": []}
+        try:
+            kids = el.GetCachedChildren()
+        except Exception:  # noqa: BLE001
+            kids = None
+        if kids is not None and count[0] < max_nodes:
+            for i in range(kids.Length):
+                n["kids"].append(node(kids.GetElement(i)))
+        return n
+
+    return node(root)
+
+
+def _nodes(n: Optional[Dict[str, Any]]):
+    if not n:
+        return
+    yield n
+    for k in n["kids"]:
+        yield from _nodes(k)
+
+
+def _visible(n: Dict[str, Any]) -> bool:
+    l, t, r, b = n["rect"]
+    return not n.get("off") and r - l > 2 and b - t > 2
+
+
+def _click_rect(rect: Tuple[int, int, int, int], dx: Optional[int] = None) -> None:
     from pywinauto import mouse
+    l, t, r, b = rect
+    mouse.click(button="left", coords=(l + (dx if dx is not None else min(60, max((r - l) // 4, 8))), (t + b) // 2))
+
+
+def _node_text(n: Dict[str, Any]) -> str:
+    return (n.get("name") or n.get("value") or "").strip()
+
+
+def snap_label_edit(tree: Dict[str, Any], label_test, below: bool = True) -> Optional[Dict[str, Any]]:
+    """The edit box of a label (same line to its right, else just below) from a snapshot."""
+    edit = _ct("Edit")
+    edits = [n for n in _nodes(tree) if n["ct"] == edit and _visible(n)]
+    labels = [n for n in _nodes(tree) if n["ct"] != edit and _visible(n) and _node_text(n)
+              and label_test(_node_text(n).lower().rstrip(":").strip())]
+    for lab in labels:
+        ll, lt, lr, lb = lab["rect"]
+        cy = (lt + lb) // 2
+        right = [(e["rect"][0] - lr, e) for e in edits if e["rect"][0] >= ll + 5 and e["rect"][1] - 6 <= cy <= e["rect"][3] + 6
+                 and e["rect"][2] - e["rect"][0] > 20]
+        if right:
+            return min(right, key=lambda x: x[0])[1]
+        if below:
+            under = [(e["rect"][1] - lb, e) for e in edits if lb - 6 <= e["rect"][1] <= lb + 45 and abs(e["rect"][0] - ll) <= 60
+                     and e["rect"][2] - e["rect"][0] > 40]
+            if under:
+                return min(under, key=lambda x: x[0])[1]
+    return None
+
+
+def snap_checkbox(tree: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
+    cb = _ct("CheckBox")
+    return next((n for n in _nodes(tree) if n["ct"] == cb and _node_text(n).lower() == name and _visible(n)), None)
+
+
+def snap_untick(tree: Dict[str, Any], name: str) -> None:
+    box = snap_checkbox(tree, name)
+    if box is not None and box.get("toggle") == 1:
+        _click_rect(box["rect"], dx=8)
+        time.sleep(0.4)
+
+
+def snap_lists(tree: Dict[str, Any]) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+    """Every list-like control in the snapshot with its rows: a container whose children are rows (each a run of cells,
+    or one item with a name). Rows are {cells, rect}."""
+    out = []
+    for n in _nodes(tree):
+        kids = [k for k in n["kids"] if _visible(k)]
+        if len(kids) < 1:
+            continue
+        rows = []
+        for k in kids:
+            cells = [_node_text(c) for c in k["kids"]]
+            if not any(cells):
+                cells = [_node_text(k)]
+            if any(cells) and (k["id"].startswith("Row ") or len(k["kids"]) >= 2 or k["ct"] in (_ct("DataItem"), _ct("ListItem"))):
+                rows.append({"cells": cells, "rect": k["rect"]})
+        if rows:
+            out.append((n, rows))
+    return out
+
+
+def _rows_by(tree: Optional[Dict[str, Any]], score) -> List[Dict[str, Any]]:
+    """The rows of the list in the snapshot that best fits `score(cells) -> bool`."""
+    best, best_n = [], 0
+    for _n, rows in snap_lists(tree) if tree else []:
+        hits = sum(1 for r in rows if score(r["cells"]))
+        if hits > best_n:
+            best, best_n = rows, hits
+    return best
+
+
+_DATE_CELL = re.compile(r"^\s*\d{1,2}/\d{1,2}/\d{4}\s*$")
+
+
+def pick_from_history(names: List[str], generic: str, strength: str, log=print) -> Dict[str, Any]:
+    """In the open Patient Profile (Shift+F3): find this drug's most recent Rx (top first, paging down), click it and press
+    Enter. NEVER types text here (letters are commands: I = inactivate, F = refill, D = detail). {"why": "unreadable"} =
+    Kroll does not expose this list's rows: the caller closes it and uses the drug search instead."""
     from pywinauto.keyboard import send_keys
     win = None
     end = time.monotonic() + 4.0
@@ -454,38 +619,29 @@ def pick_from_history(names: List[str], generic: str, strength: str, log=print) 
             time.sleep(0.3)
     if win is None:
         return {"ok": False, "why": "no_window"}
-    grid = profile_grid(win)
-    if grid is None:
-        return {"ok": False, "why": "no_list"}
-    rows = _rows_with_cells(grid)
+    is_rx_row = lambda cells: any(_DATE_CELL.match(c or "") for c in cells)
+    rows = _rows_by(snapshot(win), is_rx_row)
+    if not rows:                                               # snapshot unavailable or empty: the older readers
+        grid = profile_grid(win)
+        rows = [{"cells": r["cells"], "rect": tuple(getattr(r["ctrl"].rectangle(), a) for a in ("left", "top", "right", "bottom"))}
+                for r in (_rows_with_cells(grid) if grid is not None else [])]
     if not rows:
-        return {"ok": False, "why": "no_list"}
+        log("history list not readable through UI Automation")
+        return {"ok": False, "why": "unreadable"}
     try:
-        rc = rows[0]["ctrl"].rectangle()
-        mouse.click(button="left", coords=(rc.left + 40, (rc.top + rc.bottom) // 2))     # focus the list (selects row 1 only)
+        _click_rect(rows[0]["rect"])                          # focus the list (selects row 1 only)
         time.sleep(0.3)
         send_keys("^{HOME}")
         time.sleep(0.5)
     except Exception:  # noqa: BLE001
         pass
     last_first = None
-    for page in range(15):                                    # up to ~300 Rxs, newest first
-        rows = _rows_with_cells(grid)
-        g = grid.rectangle()
-        visible = []
-        for r in rows:
-            try:
-                rr = r["ctrl"].rectangle()
-                if rr.top >= g.top - 2 and rr.bottom <= g.bottom + 2 and rr.height() > 4:
-                    visible.append((r, rr))
-            except Exception:  # noqa: BLE001
-                continue
-        if not visible:
-            break
-        idx = history_match([r["cells"] for r, _ in visible], names, generic, strength)
+    for _page in range(15):                                    # up to ~300 Rxs, newest first
+        rows = _rows_by(snapshot(win), is_rx_row) or rows
+        idx = history_match([r["cells"] for r in rows], names, generic, strength)
         if idx is not None:
-            row, rr = visible[idx]
-            mouse.click(button="left", coords=(rr.left + 40, (rr.top + rr.bottom) // 2))
+            row = rows[idx]
+            _click_rect(row["rect"])
             time.sleep(0.4)
             send_keys("{ENTER}")
             closed_by = time.monotonic() + 3.0
@@ -493,7 +649,7 @@ def pick_from_history(names: List[str], generic: str, strength: str, log=print) 
                 time.sleep(0.25)
             label = " ".join(c for c in row["cells"] if c and re.search(r"[A-Za-z]", c))[:80]
             return {"ok": True, "row": label, "closed": profile_window() is None}
-        first = "|".join(visible[0][0]["cells"])
+        first = "|".join(rows[0]["cells"])
         if first == last_first:                               # paging no longer moves: the end of the list
             break
         last_first = first
@@ -504,48 +660,14 @@ def pick_from_history(names: List[str], generic: str, strength: str, log=print) 
     return {"ok": False, "why": "not_found"}
 
 
-# ---------- New drug (F5) and the Rx form's fields ----------
-def _label_edit(win: Any, label_test, below: bool = True) -> Optional[Any]:
-    """The edit box that belongs to a label: on the same line to its right, else just below it."""
-    labels, edits = [], []
-    for c in _walk(win):
-        try:
-            ct = c.element_info.control_type or ""
-            if ct == "Edit":
-                if c.is_visible():
-                    edits.append((c, c.rectangle()))
-                continue
-            txt = (c.window_text() or c.element_info.name or "").strip()
-        except Exception:  # noqa: BLE001
-            continue
-        if txt and label_test(txt.lower().rstrip(":").strip()):
-            try:
-                labels.append(c.rectangle())
-            except Exception:  # noqa: BLE001
-                pass
-    for lr in labels:
-        cy = (lr.top + lr.bottom) // 2
-        right = [(r.left - lr.right, c) for c, r in edits if r.left >= lr.left + 5 and r.top - 6 <= cy <= r.bottom + 6 and r.width() > 20]
-        if right:
-            return min(right, key=lambda x: x[0])[1]
-        if below:
-            under = [(r.top - lr.bottom, c) for c, r in edits
-                     if lr.bottom - 6 <= r.top <= lr.bottom + 45 and abs(r.left - lr.left) <= 60 and r.width() > 40]
-            if under:
-                return min(under, key=lambda x: x[0])[1]
-    return None
-
-
-def _untick(win: Any, name: str) -> None:
-    for c in _walk(win):
-        try:
-            if (c.element_info.control_type or "") == "CheckBox" and (c.window_text() or c.element_info.name or "").strip().lower() == name:
-                if c.get_toggle_state() == 1:
-                    c.toggle()
-                    time.sleep(0.4)
-                return
-        except Exception:  # noqa: BLE001
-            continue
+def close_profile() -> None:
+    """Close the Patient Profile without doing anything (Esc = Back to Patient)."""
+    from pywinauto.keyboard import send_keys
+    if profile_window() is not None:
+        send_keys("{ESC}")
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and profile_window() is not None:
+            time.sleep(0.25)
 
 
 def rx_window() -> Optional[Any]:
@@ -558,25 +680,6 @@ def rx_window() -> Optional[Any]:
         except Exception:  # noqa: BLE001
             continue
     return wins[0] if wins else None
-
-
-def drug_search_ready(timeout: float = 4.0) -> bool:
-    """After F5: wait for Kroll's drug search, untick 'Advanced', click into 'Search Criteria'. False = not found."""
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        win = rx_window()
-        if win is not None:
-            box = _label_edit(win, lambda t: t == "search criteria")
-            if box is not None:
-                _untick(win, "advanced")
-                try:
-                    box.click_input()
-                    time.sleep(0.2)
-                    return True
-                except Exception:  # noqa: BLE001
-                    return False
-        time.sleep(0.3)
-    return False
 
 
 def _row_grids(win: Any) -> List[Any]:
@@ -646,41 +749,60 @@ def choose_drug_row(rows_cells: List[List[str]], din: str, names: List[str], gen
     return idxs[0]
 
 
+def drug_search_ready(timeout: float = 4.0) -> bool:
+    """After F5: wait for Kroll's drug search (its 'Mixture' / 'Advanced' boxes or 'Search Criteria'), untick 'Advanced',
+    and click into 'Search Criteria' when it can be found (Kroll puts the cursor there by itself anyway)."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        win = rx_window()
+        tree = snapshot(win) if win is not None else None
+        if tree is not None:
+            box = snap_label_edit(tree, lambda t: t == "search criteria")
+            if box is not None or snap_checkbox(tree, "mixture") is not None:
+                snap_untick(tree, "advanced")
+                if box is not None:
+                    _click_rect(box["rect"])
+                    time.sleep(0.2)
+                return True
+        time.sleep(0.3)
+    return False
+
+
 def pick_drug(din: str, names: List[str], generic: str, strength: str, qty: float, log=print) -> Dict[str, Any]:
-    """In Kroll's drug search (after the search ran): choose the product row, click it and press Enter."""
-    from pywinauto import mouse
+    """In Kroll's drug search (after the search ran): choose the product row, click it and press Enter. When the list
+    cannot be read but the search was by DIN, Enter takes the highlighted first row (that DIN's product)."""
     from pywinauto.keyboard import send_keys
     win = rx_window()
     if win is None:
         return {"ok": False, "why": "no_window"}
+    is_drug_row = lambda cells: any(re.fullmatch(r"\s*\d{5,8}\s*", c or "") for c in cells) or \
+        any(re.search(r"\d\s*(mg|mcg|ug|g|ml|iu|units?|%)", (c or "").lower()) for c in cells)
     rows: List[Dict[str, Any]] = []
     end = time.monotonic() + 4.0
     while time.monotonic() < end:
-        for g in _row_grids(win):
-            got = [r for r in _rows_with_cells(g) if any((c or "").strip() for c in r["cells"])]
-            if got and choose_drug_row([r["cells"] for r in got], din, names, generic, strength, qty) is not None:
-                rows = got
-                break
-            rows = rows or got
+        rows = _rows_by(snapshot(win), is_drug_row)
         if rows and choose_drug_row([r["cells"] for r in rows], din, names, generic, strength, qty) is not None:
             break
         time.sleep(0.4)
     if not rows:
+        if din:                                               # a DIN search lists only that product: take the top row
+            send_keys("{ENTER}")
+            time.sleep(1.0)
+            return {"ok": True, "row": f"DIN {din} (the first pack Kroll listed)", "closed": True, "blind": True}
         return {"ok": False, "why": "no_rows"}
     idx = choose_drug_row([r["cells"] for r in rows], din, names, generic, strength, qty)
     if idx is None:
         return {"ok": False, "why": "no_match", "count": len(rows)}
     row = rows[idx]
-    rr = row["ctrl"].rectangle()
-    mouse.click(button="left", coords=(rr.left + 60, (rr.top + rr.bottom) // 2))
+    _click_rect(row["rect"])
     time.sleep(0.4)
     send_keys("{ENTER}")
     closed = False
     end = time.monotonic() + 3.0
     while time.monotonic() < end:
         time.sleep(0.3)
-        w = rx_window()
-        if w is None or _label_edit(w, lambda t: t == "search criteria", below=True) is None:
+        tree = snapshot(rx_window()) if rx_window() is not None else None
+        if tree is None or snap_checkbox(tree, "mixture") is None:
             closed = True
             break
     label = " ".join(c for c in row["cells"] if (c or "").strip())[:90]
@@ -690,66 +812,34 @@ def pick_drug(din: str, names: List[str], generic: str, strength: str, qty: floa
 def focus_form_field(labels: List[str]) -> bool:
     """Click into a field of the Rx Dropoff Form by its label ('sig', 'disp qty', ...). False = not found (nothing clicked)."""
     win = rx_window()
-    if win is None:
+    tree = snapshot(win) if win is not None else None
+    if tree is None:
         return False
     for lab in labels:
-        box = _label_edit(win, lambda t, lab=lab: t == lab, below=False)
+        box = snap_label_edit(tree, lambda t, lab=lab: t == lab, below=False)
         if box is not None:
-            try:
-                box.click_input()
-                time.sleep(0.2)
-                return True
-            except Exception:  # noqa: BLE001
-                return False
+            _click_rect(box["rect"])
+            time.sleep(0.2)
+            return True
     return False
 
 
 def doctor_search_ready() -> bool:
     """Kroll's doctor search (F7): untick 'Advanced' (with it ticked the typing lands in the Address box and nothing is
-    found) and put the cursor in the main '[Last, First] [.Code] OR [Phone]' box. False = the box was not found."""
-    try:
-        for w in kroll_windows():
-            label, adv = None, None
-            for c in _walk(w):
-                try:
-                    txt = (c.window_text() or c.element_info.name or "").strip()
-                except Exception:  # noqa: BLE001
-                    continue
-                if label is None and txt.lower().startswith("[last, first]"):
-                    label = c
-                if adv is None and txt.lower() == "advanced" and (c.element_info.control_type or "") == "CheckBox":
-                    adv = c
-            if label is None:
-                continue
-            if adv is not None:
-                try:
-                    if adv.get_toggle_state() == 1:
-                        adv.toggle()
-                        time.sleep(0.5)
-                except Exception:  # noqa: BLE001
-                    try:
-                        adv.click_input()
-                        time.sleep(0.5)
-                    except Exception:  # noqa: BLE001
-                        pass
-            lr = label.rectangle()
-            best = None
-            for c in _walk(w):
-                try:
-                    if (c.element_info.control_type or "") != "Edit" or not c.is_visible():
-                        continue
-                    r = c.rectangle()
-                except Exception:  # noqa: BLE001
-                    continue
-                if lr.bottom - 6 <= r.top <= lr.bottom + 45 and abs(r.left - lr.left) <= 60 and r.width() > 40:
-                    if best is None or r.top < best.rectangle().top:
-                        best = c
-            if best is not None:
-                best.click_input()
-                time.sleep(0.3)
-                return True
-    except Exception:  # noqa: BLE001
-        pass
+    found) and click the main '[Last, First] [.Code] OR [Phone]' box when it can be found. One snapshot per window."""
+    for w in kroll_windows():
+        tree = snapshot(w)
+        if tree is None:
+            continue
+        adv = snap_checkbox(tree, "advanced")
+        box = snap_label_edit(tree, lambda t: t.startswith("[last, first]"))
+        if adv is None and box is None:
+            continue
+        snap_untick(tree, "advanced")
+        if box is not None:
+            _click_rect(box["rect"])
+            time.sleep(0.3)
+        return True
     return False
 
 
@@ -1177,7 +1267,9 @@ def sort_window_date() -> Optional[dt.datetime]:
     sw = find(class_name=SORT_CLASS)
     if sw is None:
         return None
-    for t in _texts_of(sw):
+    tree = snapshot(sw)
+    texts = [x for n in _nodes(tree) for x in (n["name"], n["value"]) if x] if tree else []
+    for t in texts + _texts_of(sw):
         got = parse_kroll_dt(t)
         if got:
             return got
