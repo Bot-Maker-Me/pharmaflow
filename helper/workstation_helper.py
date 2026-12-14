@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.33"
+VERSION = "1.5.34"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -583,39 +583,58 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                     "the top one was picked). Check the doctor name in Kroll.")
         return "Doctor set from the licence number. Check the doctor name in Kroll."
     if step == "drug":
+        names = [n for n in (data.get("history_names") or "").split("\n") if n]
+        term = str(data["drug_name"]).strip()
+        # The app sends the DIN only when it is a Kroll product, else the drug name (every strength is listed, the row is
+        # then chosen by Kroll's product names + strength). A fax DIN that is not a Kroll product only helps choose the row.
+        din = term if re.fullmatch(r"\d{8}", term) else (data.get("din_code") or "")
         t.press("f5")
-        t.paste(data["drug_name"])
-        t.press("enter")
-        # A DIN search lists the same product once per pack size: pick the row that fits the quantity on the fax.
-        if re.fullmatch(r"\d{8}", str(data["drug_name"]).strip()) and not SETTINGS.dry_run:
+        if SETTINGS.dry_run:
+            return f"dry-run: would search Kroll's drugs for {term}"
+        import kroll_driver
+        if not kroll_driver.drug_search_ready():
+            return "!Kroll's drug search (F5) did not open. Make sure the Rx Dropoff Form is open, then press this step again."
+        t.hotkey("ctrl", "a")
+        t.paste(term)
+        time.sleep(0.2)
+        t.press("enter")                                       # runs the search
+        time.sleep(1.0)
+        try:
+            qty = float(data.get("quantity") or 0)
+        except ValueError:
+            qty = 0.0
+        generic = (data.get("drug_name") if not re.fullmatch(r"\d{8}", term) else "") or ""
+        res = kroll_driver.pick_drug(din, names, generic, data.get("strength", ""), qty, log=log.info)
+        if res.get("ok"):
+            if not res.get("closed"):
+                return f"!Chose {res.get('row')} in Kroll's drug search and pressed Enter, but the search is still open: check Kroll."
+            return f"Drug chosen from the pharmacy's drugs: {res.get('row')}. Check it in Kroll."
+        if res.get("why") == "no_rows":
+            return f"!Kroll's drug search found nothing for {term}. Search for the drug in Kroll."
+        if res.get("why") == "no_match":
+            return (f"!Kroll lists {res.get('count')} products for {term} but none is {din or ''} {data.get('strength', '')}. "
+                    "Pick the product in Kroll.").replace("  ", " ")
+        return "!Could not read Kroll's drug search. Pick the product in Kroll."
+    if step in ("sig", "qty"):
+        text = data["sig_text"] if step == "sig" else str(data["quantity"])
+        labels = ["sig"] if step == "sig" else ["disp qty", "disp. qty", "dispense qty", "qty", "quantity"]
+        found = False
+        if not SETTINGS.dry_run:
             try:
                 import kroll_driver
-                time.sleep(1.2)
-                n = kroll_driver.patient_hits()
-                packs = kroll_driver.drug_rows()
-                if n == 1:
-                    t.press("enter")
-                    return "Drug chosen from its DIN (only one product in Kroll). Check it in Kroll."
-                qty = float(data.get("quantity") or 0)
-                if n and packs and len(packs) == n:
-                    idx = kroll_driver.pick_pack(packs, qty)
-                    if idx is not None:
-                        for _ in range(idx):
-                            t.press("down")
-                        t.press("enter")
-                        return (f"Drug chosen from its DIN: pack size {packs[idx]} fits the quantity {data.get('quantity')}. "
-                                "Check it in Kroll.")
-                    return (f"Kroll lists {n} pack sizes ({', '.join(map(str, packs))}) and none fits the quantity "
-                            f"{data.get('quantity') or '?'}. Pick the pack in Kroll.")
-            except Exception:  # noqa: BLE001 - reading the screen is optional
-                pass
-        return "Drug search opened. Pick the drug in Kroll."
-    if step == "sig":
-        t.paste(data["sig_text"])                 # into whichever Sig box you clicked in Kroll
-        return "Sig pasted into the box you had selected in Kroll."
-    if step == "qty":
-        t.type_text(str(data["quantity"]))        # into whichever quantity box you clicked
-        return "Quantity typed into the box you had selected in Kroll."
+                found = kroll_driver.focus_form_field(labels)
+            except Exception:  # noqa: BLE001
+                found = False
+        what = "Sig" if step == "sig" else "Quantity"
+        if not found and data.get("auto"):
+            return f"!Could not find the {what} box on the Rx Dropoff Form. Click it in Kroll and press the {what} step."
+        if found:
+            t.hotkey("ctrl", "a")                              # replace what is there (a copied Rx brings its old value)
+        if step == "sig":
+            t.paste(text)
+        else:
+            t.type_text(text)
+        return f"{what} typed into Kroll's {what} box." if found else f"{what} typed into the box you had selected in Kroll."
     raise ValidationError(f"Unknown step: {step}")
 
 
@@ -727,6 +746,7 @@ def validate_data(data: dict, required: Optional[tuple] = None) -> Dict[str, str
         clean["history_names"] = "\n".join(ok)
     strength = "" if data.get("strength") is None else str(data.get("strength")).strip()
     clean["strength"] = strength[:40] if not any(ord(ch) < 32 for ch in strength) else ""
+    clean["auto"] = "1" if data.get("auto") in (True, "1", 1, "true") else ""      # part of "Do it": never type into an unknown box
     return clean
 
 

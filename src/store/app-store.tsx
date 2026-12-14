@@ -113,7 +113,7 @@ interface AppStoreValue {
     scriptId: string,
     onStep: (step: KeystrokeStep, index: number, total: number) => void,
   ) => Promise<PushOutcome>;
-  sendKrollStep: (scriptId: string, step: KrollStep) => Promise<{ ok: boolean; message: string }>;
+  sendKrollStep: (scriptId: string, step: KrollStep, opts?: { auto?: boolean }) => Promise<{ ok: boolean; message: string }>;
   openKrollFax: (scriptId: string) => Promise<{ ok: boolean; message: string }>;
   completeKrollPush: (scriptId: string) => void;
   createManualScript: (input: ManualScriptInput) => string;
@@ -498,10 +498,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const sendKrollStep = React.useCallback(
-    async (scriptId: string, step: KrollStep): Promise<{ ok: boolean; message: string }> => {
+    async (scriptId: string, step: KrollStep, opts?: { auto?: boolean }): Promise<{ ok: boolean; message: string }> => {
       const script = scriptsRef.current.find((c) => c.id === scriptId);
       if (!script) return { ok: false, message: "Not found" };
-      const payload = buildStepPayload(script, 0, settingsRef.current.pms, step);
+      const payload = buildStepPayload(script, 0, settingsRef.current.pms, step, opts);
       return helperRef.current!.sendStep(settingsRef.current.helperUrl, payload, settingsRef.current.helperToken);
     },
     [],

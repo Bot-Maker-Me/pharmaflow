@@ -504,6 +504,206 @@ def pick_from_history(names: List[str], generic: str, strength: str, log=print) 
     return {"ok": False, "why": "not_found"}
 
 
+# ---------- New drug (F5) and the Rx form's fields ----------
+def _label_edit(win: Any, label_test, below: bool = True) -> Optional[Any]:
+    """The edit box that belongs to a label: on the same line to its right, else just below it."""
+    labels, edits = [], []
+    for c in _walk(win):
+        try:
+            ct = c.element_info.control_type or ""
+            if ct == "Edit":
+                if c.is_visible():
+                    edits.append((c, c.rectangle()))
+                continue
+            txt = (c.window_text() or c.element_info.name or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if txt and label_test(txt.lower().rstrip(":").strip()):
+            try:
+                labels.append(c.rectangle())
+            except Exception:  # noqa: BLE001
+                pass
+    for lr in labels:
+        cy = (lr.top + lr.bottom) // 2
+        right = [(r.left - lr.right, c) for c, r in edits if r.left >= lr.left + 5 and r.top - 6 <= cy <= r.bottom + 6 and r.width() > 20]
+        if right:
+            return min(right, key=lambda x: x[0])[1]
+        if below:
+            under = [(r.top - lr.bottom, c) for c, r in edits
+                     if lr.bottom - 6 <= r.top <= lr.bottom + 45 and abs(r.left - lr.left) <= 60 and r.width() > 40]
+            if under:
+                return min(under, key=lambda x: x[0])[1]
+    return None
+
+
+def _untick(win: Any, name: str) -> None:
+    for c in _walk(win):
+        try:
+            if (c.element_info.control_type or "") == "CheckBox" and (c.window_text() or c.element_info.name or "").strip().lower() == name:
+                if c.get_toggle_state() == 1:
+                    c.toggle()
+                    time.sleep(0.4)
+                return
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def rx_window() -> Optional[Any]:
+    """Kroll's '1-Rx Dropoff Form' window (else the first Kroll window)."""
+    wins = kroll_windows()
+    for w in wins:
+        try:
+            if "dropoff" in (w.window_text() or "").lower().replace(" ", "").replace("-", ""):
+                return w
+        except Exception:  # noqa: BLE001
+            continue
+    return wins[0] if wins else None
+
+
+def drug_search_ready(timeout: float = 4.0) -> bool:
+    """After F5: wait for Kroll's drug search, untick 'Advanced', click into 'Search Criteria'. False = not found."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        win = rx_window()
+        if win is not None:
+            box = _label_edit(win, lambda t: t == "search criteria")
+            if box is not None:
+                _untick(win, "advanced")
+                try:
+                    box.click_input()
+                    time.sleep(0.2)
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+        time.sleep(0.3)
+    return False
+
+
+def _row_grids(win: Any) -> List[Any]:
+    """Every list in the window that has 'Row ...' children (one cached UIA call; walking as the fallback)."""
+    out: List[Any] = []
+    try:
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+        iuia = IUIA()
+        req = iuia.iuia.CreateCacheRequest()
+        req.AddProperty(iuia.UIA_dll.UIA_AutomationIdPropertyId)
+        arr = win.element_info.element.FindAllBuildCache(iuia.tree_scope["descendants"], iuia.true_condition, req)
+        walker = iuia.iuia.ControlViewWalker
+        seen = set()
+        for i in range(arr.Length):
+            el = arr.GetElement(i)
+            if (el.CachedAutomationId or "").startswith("Row "):
+                parent = walker.GetParentElement(el)
+                key = tuple(parent.GetRuntimeId() or ())
+                if key not in seen:
+                    seen.add(key)
+                    out.append(UIAWrapper(UIAElementInfo(parent)))
+        return out
+    except Exception:  # noqa: BLE001
+        pass
+    for c in _walk(win):
+        try:
+            if any((k.element_info.automation_id or "").startswith("Row ") for k in c.children()[:3]):
+                out.append(c)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def choose_drug_row(rows_cells: List[List[str]], din: str, names: List[str], generic: str, strength: str, qty: float) -> Optional[int]:
+    """Which row of Kroll's drug search to take: the row(s) with our DIN (a DIN search lists one row per pack size: the pack
+    that fits the quantity), else the product name / generic at the same strength. None = no safe choice."""
+    want = (din or "").lstrip("0")
+    def has_din(cells: List[str]) -> bool:
+        return bool(want) and any(re.sub(r"\D", "", c).lstrip("0") == want for c in cells if re.fullmatch(r"\s*\d{5,8}\s*", c or ""))
+    num_m = re.search(r"\d+(?:\.\d+)?", strength or "")
+    num = num_m.group(0) if num_m else ""
+
+    def strength_ok(cells: List[str]) -> bool:
+        """The row's strength cells (a number with a unit) must include ours; rows that show none are accepted."""
+        if not num:
+            return True
+        strs = [c for c in cells if re.search(r"\d\s*(mg|mcg|ug|g|ml|iu|units?|%)", (c or "").lower())]
+        if not strs:
+            return True
+        return any(re.search(rf"(?<![\d.]){re.escape(num)}(?:\.0+)?(?![\d.])", c) for c in strs)
+
+    idxs = [i for i, cells in enumerate(rows_cells) if has_din(cells)]
+    if not idxs:
+        idxs = [i for i, cells in enumerate(rows_cells) if history_match([cells], names, generic, strength) == 0 and strength_ok(cells)]
+    if not idxs:
+        return None
+    packs = []
+    for i in idxs:
+        p = pack_sizes_from_texts(rows_cells[i])
+        packs.append(p[0] if p else 0)
+    if qty > 0 and any(packs):
+        j = pick_pack(packs, qty)
+        if j is not None:
+            return idxs[j]
+    return idxs[0]
+
+
+def pick_drug(din: str, names: List[str], generic: str, strength: str, qty: float, log=print) -> Dict[str, Any]:
+    """In Kroll's drug search (after the search ran): choose the product row, click it and press Enter."""
+    from pywinauto import mouse
+    from pywinauto.keyboard import send_keys
+    win = rx_window()
+    if win is None:
+        return {"ok": False, "why": "no_window"}
+    rows: List[Dict[str, Any]] = []
+    end = time.monotonic() + 4.0
+    while time.monotonic() < end:
+        for g in _row_grids(win):
+            got = [r for r in _rows_with_cells(g) if any((c or "").strip() for c in r["cells"])]
+            if got and choose_drug_row([r["cells"] for r in got], din, names, generic, strength, qty) is not None:
+                rows = got
+                break
+            rows = rows or got
+        if rows and choose_drug_row([r["cells"] for r in rows], din, names, generic, strength, qty) is not None:
+            break
+        time.sleep(0.4)
+    if not rows:
+        return {"ok": False, "why": "no_rows"}
+    idx = choose_drug_row([r["cells"] for r in rows], din, names, generic, strength, qty)
+    if idx is None:
+        return {"ok": False, "why": "no_match", "count": len(rows)}
+    row = rows[idx]
+    rr = row["ctrl"].rectangle()
+    mouse.click(button="left", coords=(rr.left + 60, (rr.top + rr.bottom) // 2))
+    time.sleep(0.4)
+    send_keys("{ENTER}")
+    closed = False
+    end = time.monotonic() + 3.0
+    while time.monotonic() < end:
+        time.sleep(0.3)
+        w = rx_window()
+        if w is None or _label_edit(w, lambda t: t == "search criteria", below=True) is None:
+            closed = True
+            break
+    label = " ".join(c for c in row["cells"] if (c or "").strip())[:90]
+    return {"ok": True, "row": label, "closed": closed}
+
+
+def focus_form_field(labels: List[str]) -> bool:
+    """Click into a field of the Rx Dropoff Form by its label ('sig', 'disp qty', ...). False = not found (nothing clicked)."""
+    win = rx_window()
+    if win is None:
+        return False
+    for lab in labels:
+        box = _label_edit(win, lambda t, lab=lab: t == lab, below=False)
+        if box is not None:
+            try:
+                box.click_input()
+                time.sleep(0.2)
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+    return False
+
+
 def doctor_search_ready() -> bool:
     """Kroll's doctor search (F7): untick 'Advanced' (with it ticked the typing lands in the Address box and nothing is
     found) and put the cursor in the main '[Last, First] [.Code] OR [Phone]' box. False = the box was not found."""

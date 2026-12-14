@@ -39,25 +39,25 @@ const STEPS: StepDef[] = [
   {
     id: "history",
     title: "3. Find the drug in the patient's history",
-    hint: "Shift+F3, types the drug name, and if the patient has taken it, picks it (the most recent) and presses Enter. If it is not there, use the next step.",
+    hint: "Shift+F3 opens the patient's history; it finds this drug's most recent Rx (same product and strength), picks it and presses Enter. If it is not there it closes the history and goes on to step 4.",
     value: (s) => drugNameTerm(s.medications[0]),
   },
   {
     id: "drug",
     title: "4. New drug (only if it was not in the history)",
-    hint: "Opens the drug search with the DIN (if it is a Kroll product) and picks the pack size that fits the quantity; with just a drug name every strength is listed and you pick the product in Kroll.",
+    hint: "Only when the drug is not in the history: searches the pharmacy's drugs (F5) by the DIN of the product PharmFlow picked (else the name), picks that product at the right strength and the pack that fits the quantity, and presses Enter.",
     value: (s) => drugSearchTerm(s.medications[0]) || [s.medications[0]?.drug_name, s.medications[0]?.strength].filter(Boolean).join(" "),
   },
   {
     id: "sig",
     title: "5. Sig",
-    hint: "First click the Sig box in Kroll, then press this. It pastes the sig into that box.",
+    hint: "Finds the Sig box on the Rx Dropoff Form, clears it and types the sig.",
     value: (s) => toPmsSig(s.medications[0]?.sig ?? "", { drug: s.medications[0]?.drug_name }),
   },
   {
     id: "qty",
     title: "6. Quantity",
-    hint: "First click the Disp Qty box in Kroll, then press this. It types the quantity into that box.",
+    hint: "Finds the Disp Qty box on the Rx Dropoff Form, clears it and types the quantity.",
     value: (s) => String(s.medications[0]?.quantity ?? ""),
   },
 ];
@@ -100,21 +100,26 @@ export function KrollGuidedDialog({
   const isFax = Boolean(script.faxReceived);
 
   /** One button: open the fax in Kroll (clears it from Pending), then type the patient and the doctor. Stops at the first problem. */
+  const results_history_found = React.useRef(false);
   const runAuto = async () => {
+    results_history_found.current = false;
     console.log(`[KrollGuidedDialog] runAuto for script ${script.id}, faxMailId=${script.faxMailId}, received=${script.faxReceived}`);
     setAuto(true);
     setResults({});
     const opened = await openKrollFax(script.id);
     setOpenRes(opened);
     if (opened.ok) {
-      // patient -> doctor -> the patient's history; only when the drug is not in the history does it go on to a new-drug search (DIN)
-      for (const step of ["patient", "doctor", "history", "drug"] as KrollStep[]) {
+      // patient -> doctor -> the patient's history -> (only when it is not in the history) the pharmacy's drugs -> sig -> quantity.
+      // Each step stops "Do it" when it needs a person; the helper never types into an unknown box in this run.
+      const plan: KrollStep[] = ["patient", "doctor", "history", "drug", "sig", "qty"];
+      for (const step of plan) {
+        if (step === "drug" && results_history_found.current) continue;
         setBusy(step);
-        const r = await sendKrollStep(script.id, step);
+        const r = await sendKrollStep(script.id, step, { auto: true });
         setResults((prev) => ({ ...prev, [step]: r }));
         setBusy(null);
         if (!r.ok) break;
-        if (step === "history" && !/not in the patient's history/i.test(r.message)) break;
+        if (step === "history") results_history_found.current = !/not in the patient's history/i.test(r.message);
       }
     }
     setAuto(false);
@@ -152,7 +157,7 @@ export function KrollGuidedDialog({
                 <p className="text-sm font-semibold">Open the fax in Kroll for me</p>
                 <p className="text-[11px] text-muted-foreground">
                   Kroll must be on Inbound Docs (Show: Pending). PharmFlow selects this fax, presses F2, picks "Use to process
-                  prescription(s)" and Process, then does the patient, the doctor and the history search, and the new-drug search only if the drug was not in the history. Do not touch the mouse while it runs.
+                  prescription(s)" and Process, then does the patient, the doctor, the drug (from the patient's history, else from the pharmacy's drugs), the sig and the quantity. It stops at anything that needs you. Do not touch the mouse while it runs.
                 </p>
               </div>
               <Button size="sm" className="shrink-0" disabled={!!busy || auto || offline} onClick={() => void runAuto()}>

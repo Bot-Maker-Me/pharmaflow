@@ -34,7 +34,7 @@ export interface PushOutcome {
 }
 
 const HEALTH_TIMEOUT_MS = 2500;
-const POST_TIMEOUT_MS = 20000;
+const POST_TIMEOUT_MS = 45000;               // a drug search + pick can take a while on a busy Kroll
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
