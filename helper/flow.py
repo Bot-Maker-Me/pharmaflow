@@ -81,7 +81,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.20"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.21"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -257,7 +257,6 @@ class AgentConfig:
         self.go_live_min_samples: int = cp.getint("Shadow", "GO_LIVE_MIN_SAMPLES", fallback=200)
         self.go_live_min_auto: float = cp.getfloat("Shadow", "GO_LIVE_MIN_AUTO_RATE", fallback=0.80)
 
-        self.auto_learn: bool = cp.getboolean("Shadow", "AUTO_LEARN", fallback=True)
 
         # [Learning] two modes, both stored permanently in learning.db (and mirrored to the cloud):
         #   1. SQL history   - reads finished Rx rows in the background to learn the usual sig per drug / prescriber
@@ -687,10 +686,6 @@ class LocalStore:
 # Automation rules: a row is AUTO only if nothing needed a human judgement call
 # ---------------------------------------------------------------------------
 
-def din_check_ok(din: str) -> bool:
-    """Health Canada DINs are 8 digits (no public check digit), so only format is checked."""
-    return din.isdigit() and len(din) == 8
-
 
 def validate_row(row: Dict[str, Any], require_plan: bool = False) -> List[str]:
     """Return the reasons this prescription must go to a human (empty list = AUTO)."""
@@ -1032,8 +1027,6 @@ def find_image_source(conn, image_ids):
 
 def _decode_content(blob: bytes, compression: Any = None) -> bytes:
     """ScriptImageContent.Content may be compressed (ContentCompressionType). Sniff the real format."""
-    import gzip
-    import zlib
     if blob[:4] in _MAGIC or blob[:3] == b"\xff\xd8\xff":
         return blob
     for fn in (zlib.decompress, gzip.decompress, lambda b: zlib.decompress(b, -15), lambda b: zlib.decompress(b[4:])):
@@ -2123,13 +2116,6 @@ class CloudClient:
     def push_fax_result(self, payload: Dict[str, Any]) -> bool:
         try:
             resp = self.session.post(self._sibling("agent-fax"), json=payload, timeout=CLOUD_TIMEOUT_SEC)
-            return 200 <= resp.status_code < 300
-        except requests.RequestException:
-            return False
-
-    def push_learn(self, payload: Dict[str, Any]) -> bool:
-        try:
-            resp = self.session.post(self._sibling("learn"), json=payload, timeout=CLOUD_TIMEOUT_SEC)
             return 200 <= resp.status_code < 300
         except requests.RequestException:
             return False
@@ -3644,9 +3630,8 @@ def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dic
     out: Dict[str, Any] = {"doctor": {"status": "none"}, "drug": {"candidates": [], "pick": None, "reason": ""},
                            "last_rx": None, "fills": {}}
     try:
-        s, rx = db.cfg.schema, db.cfg.rx_schema
+        s = db.cfg.schema
         doc = script.get("prescriber") or {}
-        med = (script.get("medications") or [{}])[0]
         cur = db.ensure().cursor()
         try:
             # ---- doctor
@@ -3798,7 +3783,8 @@ def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dic
             for m_ in (script.get("medications") or []):
                 try:
                     d_, lr_, fd_ = _enrich_drug(db, cur, m_, kp)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - one drug failing must not stop the others
+                    db.log.debug("drug lookup failed for %s: %s", m_.get("drug_name"), exc)
                     d_, lr_, fd_ = {"candidates": [], "pick": None, "reason": ""}, None, ""
                 meds_out.append({"drug": d_, "last_rx": lr_, "din_fill": fd_})
             out["meds"] = meds_out

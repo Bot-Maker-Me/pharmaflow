@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.35"
+VERSION = "1.5.36"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -871,9 +871,7 @@ def kroll_open_fax():
             log.info("open-fax: no fax rows (%s)", kroll_driver.LAST_GRID_NOTE)
             return jsonify({"status": "error", "message": "Open Kroll on Inbound Docs (Show: Pending) first - the fax list was not found. "
                                                           f"({kroll_driver.LAST_GRID_NOTE})"}), 409
-        log.info("open-fax: received=%r sender=%r, %d rows in Kroll list", received, sender, len(rows))
-        for i, r in enumerate(rows):
-            log.info("open-fax:   row %d: date=%r desc=%r", i, r["date"], r["desc"])
+        log.info("open-fax: received=%r sender=%r; Kroll lists %s", received, sender, "; ".join(f"{r['date']} {r['desc']}" for r in rows))
         m = kroll_driver.match_row([{"date": r["date"], "desc": r["desc"]} for r in rows], received, sender)
         if not m["ok"]:
             return jsonify({"status": "error", "message": f"Fax not found in Kroll's Pending list: {m['error']}{took()}"}), 409

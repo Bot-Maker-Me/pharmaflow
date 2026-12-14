@@ -104,7 +104,6 @@ rx_created = FillDate
 GO_LIVE_MIN_MATCH = 0.995
 GO_LIVE_MIN_SAMPLES = 200
 GO_LIVE_MIN_AUTO_RATE = 0.80
-AUTO_LEARN = true
 
 [Learning]
 ; Permanent memory in learning.db. Needs [RxSchema] filled in (finished prescriptions are the teacher).

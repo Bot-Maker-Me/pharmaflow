@@ -150,10 +150,6 @@ export function mergeLearnedMappings(incoming: LearnedMapping[]) {
   return list;
 }
 
-export function getLearnedMappings(): LearnedMapping[] {
-  return loadLocalMappings();
-}
-
 /**
  * Auto-apply identity-safe learned mappings to a medication: DIN -> drug name / strength.
  * Fills an empty field right away; overwrites an existing value only once the mapping has been

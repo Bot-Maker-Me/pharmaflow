@@ -58,7 +58,6 @@ export function setSigStyle(next: SigStyle | null | undefined): void {
   style = next;
   try { localStorage.setItem(STYLE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
 }
-export function getSigStyle(): SigStyle | null { return style; }
 
 /** Remember a sig that is already in its final wording, so previews do not reword it again. */
 export function registerFinalSig(sig: string): void {
@@ -318,7 +317,6 @@ export const SIG_GLOSSARY: Array<{ code: string; meaning: string }> = [
   { code: "TOP", meaning: "topically" },
   { code: "INH", meaning: "inhaled" },
 ];
-
 
 /** The strength field must be the strength of one tablet / capsule ("60 mg"); dosing text in it ("375 mg at bedtime plus ...") is not a strength. */
 export function cleanStrength(raw: string | undefined | null): string {

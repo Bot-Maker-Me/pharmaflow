@@ -259,4 +259,3 @@ export class LocalHelperClient {
 }
 
 export const HELPER_PORT = 48120;
-export const DEFAULT_HELPER_URL = `http://localhost:${HELPER_PORT}`;

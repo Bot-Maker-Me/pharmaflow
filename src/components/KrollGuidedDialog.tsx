@@ -103,7 +103,6 @@ export function KrollGuidedDialog({
   const results_history_found = React.useRef(false);
   const runAuto = async () => {
     results_history_found.current = false;
-    console.log(`[KrollGuidedDialog] runAuto for script ${script.id}, faxMailId=${script.faxMailId}, received=${script.faxReceived}`);
     setAuto(true);
     setResults({});
     const opened = await openKrollFax(script.id);

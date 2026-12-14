@@ -21,7 +21,6 @@ import {
   type Medication,
   type Patient,
   type PipelineState,
-  type PmsId,
   type Prescriber,
   type ProcessedDocument,
   type Script,
@@ -122,10 +121,6 @@ interface AppStoreValue {
 }
 
 const AppStoreContext = React.createContext<AppStoreValue | null>(null);
-
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const LIVE_DEFAULT_FLAG = "pharmflow.live-default.v1";
 
@@ -510,11 +505,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   /** Open the fax in Kroll's Inbound Docs as a prescription (so Kroll clears it from Pending). */
   const openKrollFax = React.useCallback(async (scriptId: string): Promise<{ ok: boolean; message: string }> => {
     const script = scriptsRef.current.find((c) => c.id === scriptId);
-    if (!script?.faxReceived) {
-      console.warn(`[openKrollFax] script ${scriptId} has no faxReceived. faxMailId=${script?.faxMailId}, scripts count=${scriptsRef.current.length}`);
-      return { ok: false, message: "This script did not come from an inbound fax" };
-    }
-    console.log(`[openKrollFax] script ${scriptId}: received="${script.faxReceived}" from="${script.faxFrom}" faxMailId=${script.faxMailId}`);
+    if (!script?.faxReceived) return { ok: false, message: "This script did not come from an inbound fax" };
     return helperRef.current!.openFax(settingsRef.current.helperUrl, { received: script.faxReceived, from: script.faxFrom ?? "" }, settingsRef.current.helperToken);
   }, []);
 

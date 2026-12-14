@@ -71,14 +71,6 @@ export function buildHelperPayloads(script: Script, pmsId: PmsId): HelperPayload
   return script.medications.map((_, index) => buildHelperPayload(script, index, pmsId));
 }
 
-export function payloadForMedication(
-  script: Script,
-  medIndex: number,
-  pmsId: PmsId,
-): HelperPayload["data"] {
-  return buildHelperPayload(script, medIndex, pmsId).data;
-}
-
 /**
  * What to type into Kroll's drug search (F5). Kroll searches Brand(Generic) names, so "irbesartan 300 mg" finds nothing:
  * a DIN that is a Kroll product is exact, otherwise the bare drug name (no strength, form or brackets) lists every product to pick from.

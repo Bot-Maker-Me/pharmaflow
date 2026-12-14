@@ -203,13 +203,6 @@ def pack_sizes_from_texts(texts: List[str]) -> List[int]:
     return out
 
 
-def drug_rows() -> Optional[List[int]]:
-    """Pack size of each row in Kroll's drug list right now (None = could not read the screen)."""
-    try:
-        return pack_sizes_from_texts(_screen_texts()) or pack_sizes_from_texts(_screen_texts(fast=False))
-    except Exception:  # noqa: BLE001
-        return None
-
 
 def pick_pack(packs: List[int], qty: float) -> Optional[int]:
     """Index of the row whose pack size fits the quantity: exact pack first, else the largest pack that divides it evenly."""
@@ -319,24 +312,6 @@ def profile_open() -> bool:
     except Exception:  # noqa: BLE001
         return False
 
-
-def f_key_enabled(key: str) -> Optional[bool]:
-    """Is Kroll's toolbar button for this function key ('F7' = 'F7 - Doctor') clickable right now? On the patient PROFILE the
-    F3/F5/F7 buttons are greyed out, so a greyed F7 means 'the profile is still open, do not type the doctor here'.
-    None = the button could not be found or read."""
-    try:
-        key = key.upper()
-        for w in kroll_windows():
-            for c in _walk(w):
-                try:
-                    txt = (c.window_text() or "").strip().upper()
-                except Exception:  # noqa: BLE001
-                    continue
-                if txt.startswith(key + " -") or txt == key:
-                    return bool(c.is_enabled())
-    except Exception:  # noqa: BLE001
-        pass
-    return None
 
 
 # ---------- Patient Profile (Shift+F3): pick the drug's most recent Rx ----------
@@ -682,38 +657,6 @@ def rx_window() -> Optional[Any]:
     return wins[0] if wins else None
 
 
-def _row_grids(win: Any) -> List[Any]:
-    """Every list in the window that has 'Row ...' children (one cached UIA call; walking as the fallback)."""
-    out: List[Any] = []
-    try:
-        from pywinauto.uia_defines import IUIA
-        from pywinauto.controls.uiawrapper import UIAWrapper
-        from pywinauto.uia_element_info import UIAElementInfo
-        iuia = IUIA()
-        req = iuia.iuia.CreateCacheRequest()
-        req.AddProperty(iuia.UIA_dll.UIA_AutomationIdPropertyId)
-        arr = win.element_info.element.FindAllBuildCache(iuia.tree_scope["descendants"], iuia.true_condition, req)
-        walker = iuia.iuia.ControlViewWalker
-        seen = set()
-        for i in range(arr.Length):
-            el = arr.GetElement(i)
-            if (el.CachedAutomationId or "").startswith("Row "):
-                parent = walker.GetParentElement(el)
-                key = tuple(parent.GetRuntimeId() or ())
-                if key not in seen:
-                    seen.add(key)
-                    out.append(UIAWrapper(UIAElementInfo(parent)))
-        return out
-    except Exception:  # noqa: BLE001
-        pass
-    for c in _walk(win):
-        try:
-            if any((k.element_info.automation_id or "").startswith("Row ") for k in c.children()[:3]):
-                out.append(c)
-        except Exception:  # noqa: BLE001
-            continue
-    return out
-
 
 def choose_drug_row(rows_cells: List[List[str]], din: str, names: List[str], generic: str, strength: str, qty: float) -> Optional[int]:
     """Which row of Kroll's drug search to take: the row(s) with our DIN (a DIN search lists one row per pack size: the pack
@@ -842,22 +785,6 @@ def doctor_search_ready() -> bool:
         return True
     return False
 
-
-def click_text(label: str) -> bool:
-    """Click the first Kroll control whose text is exactly `label` (e.g. the 'All Rxs' button). False when not found."""
-    try:
-        want = label.strip().lower()
-        for w in kroll_windows():
-            for c in _walk(w):
-                try:
-                    if (c.window_text() or "").strip().lower() == want and c.is_visible():
-                        c.click_input()
-                        return True
-                except Exception:  # noqa: BLE001
-                    continue
-    except Exception:  # noqa: BLE001
-        pass
-    return False
 
 
 def find(auto_id: str = "", class_name: str = "") -> Optional[Any]:
@@ -1034,48 +961,6 @@ def _dpi_aware() -> None:
         pass
 
 
-def header_from_texts(texts: List[str]) -> Optional[Dict[str, str]]:
-    """The 'Fax From: <desc>' / 'Received on: <date>' header Kroll shows above the preview of the SELECTED fax."""
-    out: Dict[str, str] = {}
-    for i, t in enumerate(texts):
-        low = (t or "").strip().lower().rstrip(":")
-        for key, label in (("desc", "fax from"), ("date", "received on")):
-            if low == label:
-                nxt = next((x.strip() for x in texts[i + 1:i + 4] if (x or "").strip()), "")
-                out[key] = nxt
-            elif low.startswith(label + ":") and len(low) > len(label) + 1:
-                out[key] = (t or "").split(":", 1)[1].strip()
-    return out if out.get("desc") and out.get("date") else None
-
-
-def selected_header() -> Optional[Dict[str, str]]:
-    """The preview header of the window that holds the fax list (only that window: other open Kroll windows, such as an
-    old Rx Dropoff form, can carry an old 'Fax From' header of their own)."""
-    try:
-        grid = fax_grid()
-        roots = [grid.top_level_parent()] if grid is not None else kroll_windows()
-        texts: List[str] = []
-        for w in roots:
-            for c in _walk(w):
-                try:
-                    texts.append(c.window_text())
-                except Exception:  # noqa: BLE001
-                    texts.append("")
-        return header_from_texts(texts)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def header_is(row: Dict[str, Any]) -> bool:
-    """Does the preview header show THIS fax (same phone number text and the same minute)? Read from Kroll itself, no pixel colours."""
-    h = selected_header()
-    if not h:
-        return False
-    a, b = parse_kroll_dt(h["date"]), parse_kroll_dt(row.get("date", ""))
-    same_time = bool(a and b and abs((a - b).total_seconds()) <= 60)
-    same_who = re.sub(r"\s+", "", h["desc"]) == re.sub(r"\s+", "", row.get("desc", "")) or bool(set(digits(h["desc"])) & set(digits(row.get("desc", ""))))
-    return same_time and same_who
-
 
 def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
     """Indexes of list rows drawn with Kroll's blue selection colour (read from the screen, so it is what a person sees)."""
@@ -1097,16 +982,6 @@ def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
             continue
     return hits
 
-
-def _uia_select(ctrl: Any) -> bool:
-    """Select a list row through UI Automation (no mouse coordinates, so screen scaling cannot send the click to another row)."""
-    for fn in (lambda: ctrl.iface_selection_item.Select(), lambda: ctrl.select()):
-        try:
-            fn()
-            return True
-        except Exception:  # noqa: BLE001
-            continue
-    return False
 
 
 LAST_SELECT_NOTE = ""

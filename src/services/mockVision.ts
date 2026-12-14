@@ -636,18 +636,6 @@ const SAMPLE_DRAFTS: DraftDocument[] = [
   },
 ];
 
-/** Seed data so the queue and verification workspace are populated on load. */
-export function createSampleDocuments(): { documents: ProcessedDocument[]; scripts: Script[] } {
-  const documents: ProcessedDocument[] = [];
-  const scripts: Script[] = [];
-  SAMPLE_DRAFTS.forEach((draft) => {
-    const built = buildDocument(draft);
-    documents.push(built.document);
-    scripts.push(...built.scripts);
-  });
-  return { documents, scripts };
-}
-
 /** Generate a fresh single-document sample (used by the "Load sample fax" action). */
 export function createSampleDocument(rotation: number): { document: ProcessedDocument; scripts: Script[] } {
   const base = SAMPLE_DRAFTS[rotation % SAMPLE_DRAFTS.length];

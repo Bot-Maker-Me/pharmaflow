@@ -94,11 +94,9 @@ class Helpers(unittest.TestCase):
         self.assertTrue(flow.sig_fix_is_safe("1 TAB PO OD", "1 TAB PO OD WITH FOOD"))
         self.assertFalse(flow.sig_fix_is_safe("1 TAB PO OD", "2 TAB PO OD"))
 
-    def test_names_and_dins(self):
+    def test_names(self):
         self.assertEqual(flow.split_patient_name("Grimo, Cheryl"), ("Cheryl", "Grimo"))
         self.assertEqual(flow.split_patient_name("Cheryl Marie Grimo"), ("Cheryl", "Grimo"))
-        self.assertTrue(flow.din_check_ok("02019930"))
-        self.assertFalse(flow.din_check_ok("123"))
 
 
 if __name__ == "__main__":

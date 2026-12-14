@@ -190,10 +190,7 @@ export default function Intake() {
   const scriptFor = React.useCallback(
     (fax: FaxRow, quiet: boolean): string => {
       const existing = scripts.find((s) => s.faxMailId === fax.mail_id);
-      if (existing) {
-        if (!quiet) console.log(`[scriptFor] fax ${fax.mail_id} → existing script ${existing.id} (received=${existing.faxReceived})`);
-        return existing.id;
-      }
+      if (existing) return existing.id;
       const s = fax.ocr?.scripts?.[0];
       const m = s?.medications?.[0];
       const kp = fax.kroll_patient;
@@ -222,7 +219,7 @@ export default function Intake() {
       };
       const lr = en?.last_rx;
       const dr = en?.doctor;
-      const newId = createManualScript({
+      return createManualScript({
         full_name: useKroll ? `${kp.last}, ${kp.first}` : faxName,
         dob: s?.patient?.dob || (useKroll ? kp.dob || "" : ""),
         health_card_num: s?.patient?.health_card_num || "",
@@ -321,8 +318,6 @@ export default function Intake() {
         ],
         quiet,
       });
-      if (!quiet) console.log(`[scriptFor] fax ${fax.mail_id} → NEW script ${newId} (received=${fax.received_label})`);
-      return newId;
     },
     [createManualScript, scripts],
   );

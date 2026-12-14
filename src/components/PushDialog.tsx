@@ -20,7 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import { buildKeystrokePlan, getPmsProfile, type KeystrokeStep } from "@/lib/pms";
+import { getPmsProfile, type KeystrokeStep } from "@/lib/pms";
 import { buildHelperPayloads } from "@/lib/payload";
 import { toPmsSig } from "@/lib/sig";
 import type { PushOutcome } from "@/services/agent";

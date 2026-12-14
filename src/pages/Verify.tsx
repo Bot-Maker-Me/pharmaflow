@@ -29,20 +29,11 @@ export default function Verify() {
   const navigate = useNavigate();
   const { scripts, documents, settings, verifyScript } = useAppStore();
 
-  const active = React.useMemo(() => {
-    if (scriptId) {
-      const exact = scripts.find((script) => script.id === scriptId);
-      if (exact) {
-        console.log(`[Verify] found script ${exact.id}, faxMailId=${exact.faxMailId}, received=${exact.faxReceived}`);
-        return exact;
-      }
-      // scriptId was in the URL but not found — this means a stale link or a React state race.
-      // Do NOT silently fall back to another script: that selects the wrong fax.
-      console.warn(`[Verify] scriptId "${scriptId}" not found in ${scripts.length} scripts`, scripts.map((s) => s.id));
-      return undefined;
-    }
-    return scripts.find((script) => script.status === "pending") ?? scripts[0];
-  }, [scriptId, scripts]);
+  // A script id in the URL must exist: falling back to another script is how the wrong fax got opened.
+  const active = React.useMemo(
+    () => (scriptId ? scripts.find((s) => s.id === scriptId) : (scripts.find((s) => s.status === "pending") ?? scripts[0])),
+    [scriptId, scripts],
+  );
 
   const document = active ? documents.find((doc) => doc.id === active.documentId) : undefined;
 
