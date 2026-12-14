@@ -11,6 +11,14 @@ if HELPER not in sys.path:
 for name in ("pyodbc", "pyautogui", "pyperclip", "flask_cors", "waitress", "win32gui", "win32con", "win32api", "win32process", "pythoncom"):
     sys.modules.setdefault(name, types.ModuleType(name))
 
+try:                                      # the build server has no `requests`; the agent only needs it for network calls
+    import requests  # noqa: F401
+except ImportError:
+    requests = types.ModuleType("requests")
+    requests.RequestException = type("RequestException", (Exception,), {})
+    requests.Session = object
+    sys.modules["requests"] = requests
+
 if "flask" not in sys.modules:
     _app = types.SimpleNamespace(**{k: (lambda *a, **kw: (lambda f: f)) for k in ("route", "get", "post", "errorhandler")},
                                  before_request=lambda f: f, after_request=lambda f: f)
