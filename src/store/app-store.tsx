@@ -1,3 +1,9 @@
+/**
+ * App state (one React context): scripts under review, uploaded documents, settings, and every action the pages use.
+ * - createManualScript: builds a review script (used for each inbound fax).
+ * - sendKrollStep / openKrollFax: talk to the workstation helper on this PC (Kroll typing).
+ * - Scripts live in memory only: a page reload rebuilds them from the fax list.
+ */
 import * as React from "react";
 import { toast } from "sonner";
 

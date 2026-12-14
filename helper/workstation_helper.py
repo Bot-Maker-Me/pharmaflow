@@ -1,33 +1,23 @@
 """
-================================================================================
-  PharmFlow — WORKSTATION HELPER  (run this on each pharmacist PC)
-================================================================================
+workstation_helper.py - the PharmFlow helper on each STAFF PC (next to Kroll). Types into Kroll for staff.
 
-ONE FILE. Install this on every PC where staff will click "Push to Kroll"
-in the PharmFlow web app.
+The web app calls it on http://127.0.0.1:48120 (never reachable from the network):
+  POST /kroll/open-fax   "Do it": find the fax in Inbound Docs and open it as a prescription (kroll_driver)
+  POST /autofill         one Kroll step: patient | doctor | history | drug | sig | qty (_kroll_step)
+  GET  /health           the app's "Local Helper Connected" light
 
-What it does:
-  - Listens only on 127.0.0.1:48120 (never exposed to the network)
-  - When the web app sends a verified prescription, it types the fields into
-    the focused Kroll window using keystrokes (F3 patient, F7 prescriber, etc.)
-  - Refuses to type if the active window is not Kroll (safety)
+The steps (all in _kroll_step)
+  patient   F3, name, Enter; reads any patient comment pop-up and shows it in the app
+  doctor    F7, #licence (Kroll's licence search), Enter on the doctor
+  history   Shift+F3 (Patient Profile, nothing typed there), picks the drug's most recent Rx + Enter;
+            if Kroll's list cannot be read, takes the same product through the drug search by DIN
+  drug      F5 by the DIN PharmFlow picked (else the name), the right strength/pack, Enter (_new_drug)
+  sig, qty  clicks the labelled box on the Rx form and replaces its text
+  A step that needs a person returns a message starting with "!" and "Do it" stops there.
 
-Quick start
------------
-  1. pip install -r requirements.txt
-  2. Copy the [Helper] section of config.ini.example into a config.ini next to this file
-  3. python workstation_helper.py --dry-run --verbose   # safe test, no keys sent
-  4. Open the PharmFlow web app → Settings → check Helper status is green
-  5. python workstation_helper.py                       # real mode
-
-Safety rules (all on by default)
-  * Origin allow-list  — random websites cannot make this helper type
-  * Optional shared token (x-helper-token)
-  * Foreground-window check — only types when Kroll is focused
-  * One autofill at a time
-  * Fail-safe: slam mouse into a screen corner to abort typing
-  * No patient data is written to the log
-================================================================================
+Safety: origin allow-list + optional token; only types when Kroll is in front; one step at a time; never logs patient
+data. Updates itself from the cloud (check_update) and rolls back if the new version does not start.
+Tests: helper/tests/test_steps.py.  First run: python workstation_helper.py --dry-run --verbose
 """
 
 from __future__ import annotations

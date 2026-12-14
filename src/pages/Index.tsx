@@ -1,3 +1,9 @@
+/**
+ * Intake: the list of faxes waiting in Kroll (from /api/queue?kind=faxes, refreshed every few seconds).
+ * - Each prescription fax becomes a review script automatically (scriptFor), pre-filled with what the Kroll server
+ *   found: the patient, the doctor, the drug pick (patient history first), sig/qty suggestions and review flags.
+ * - "Review & push" opens that script on the Verify page; faxes Kroll already processed drop off the list.
+ */
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, Loader2, Printer, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";

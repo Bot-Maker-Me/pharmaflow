@@ -1,14 +1,23 @@
-"""Kroll UI driver, step 1: open one inbound fax as a prescription (Inbound Docs -> F2 -> Use to process -> Process).
+"""Kroll screen driver: everything the workstation helper does ON Kroll's windows (via Windows UI Automation).
 
-Runs on the PC where Kroll is open (needs: pip install pywinauto psutil). It only drives the screens Kroll itself
-offers; it never touches Kroll's database. Step 1 STOPS as soon as the Rx Dropoff Form is open - it types nothing
-into the form and presses no Add/Finalize button.
+Runs on the staff PC next to Kroll (pywinauto + psutil). It never touches Kroll's database. Every action is checked
+on screen; when something is not as expected it stops and says what to do, instead of guessing.
 
-  python kroll_driver.py --test-first        open the newest Pending fax (for a first test)
+Map of this file (top to bottom)
+  Pure helpers (tested without Kroll)   dates, sender number, which fax row (match_row), counters, pack sizes
+  Kroll screen access                   Kroll's windows, the Inbound Docs list (fax_grid, cached), Records Found
+  Patient Profile (Shift+F3)            which history row is this drug (history_match)
+  One-call snapshot                     a whole window read in ONE UI Automation call (fast); the readers below use it
+  Patient Profile: pick                 pick_from_history (click the row, Enter; "unreadable" if Kroll hides the rows)
+  New drug (F5) + Rx form fields        drug_search_ready, choose_drug_row, pick_drug, focus_form_field (Sig, Disp Qty)
+  Doctor search (F7)                    doctor_search_ready (untick Advanced, click the main box)
+  Controls by id + the fax list         find, wait_for, fax_grid (the Inbound Docs list), read_fax_rows
+  Open a fax (Do it)                    select_row -> F2 -> check the Sort Pages date -> choose_destination -> Process
+  Command line                          main()
+
+  python kroll_driver.py --test-first        open the newest Pending fax (first test on a new PC)
   python kroll_driver.py --test-fax "2026-11-28 06:58:25" 19056413693   open one specific fax
-
-Every step is checked on screen; on any surprise it stops and says which step failed. It never retries a step that
-may already have changed something.
+Tests: helper/tests/test_kroll_driver.py (a fake Kroll that behaves like the real one did in the bug reports).
 """
 import argparse
 import datetime as dt
@@ -203,7 +212,6 @@ def pack_sizes_from_texts(texts: List[str]) -> List[int]:
     return out
 
 
-
 def pick_pack(packs: List[int], qty: float) -> Optional[int]:
     """Index of the row whose pack size fits the quantity: exact pack first, else the largest pack that divides it evenly."""
     if not packs or qty <= 0:
@@ -313,8 +321,7 @@ def profile_open() -> bool:
         return False
 
 
-
-# ---------- Patient Profile (Shift+F3): pick the drug's most recent Rx ----------
+# ---------- Patient Profile (Shift+F3): which history row is this drug ----------
 def _brand_heads(names: List[str]) -> List[str]:
     """'M-Eslon 10mg CAP (Extended...)' -> 'm-eslon'; 'Mint-Rosuvastatin** 20mg' -> 'mint-rosuvastatin'."""
     out: List[str] = []
@@ -581,6 +588,9 @@ def _rows_by(tree: Optional[Dict[str, Any]], score) -> List[Dict[str, Any]]:
 _DATE_CELL = re.compile(r"^\s*\d{1,2}/\d{1,2}/\d{4}\s*$")
 
 
+# ---------- Patient Profile (Shift+F3): find the drug's row, click it, Enter ----------
+
+
 def pick_from_history(names: List[str], generic: str, strength: str, log=print) -> Dict[str, Any]:
     """In the open Patient Profile (Shift+F3): find this drug's most recent Rx (top first, paging down), click it and press
     Enter. NEVER types text here (letters are commands: I = inactivate, F = refill, D = detail). {"why": "unreadable"} =
@@ -645,6 +655,9 @@ def close_profile() -> None:
             time.sleep(0.25)
 
 
+# ---------- New drug (F5) and the Rx form's fields ----------
+
+
 def rx_window() -> Optional[Any]:
     """Kroll's '1-Rx Dropoff Form' window (else the first Kroll window)."""
     wins = kroll_windows()
@@ -655,7 +668,6 @@ def rx_window() -> Optional[Any]:
         except Exception:  # noqa: BLE001
             continue
     return wins[0] if wins else None
-
 
 
 def choose_drug_row(rows_cells: List[List[str]], din: str, names: List[str], generic: str, strength: str, qty: float) -> Optional[int]:
@@ -767,6 +779,9 @@ def focus_form_field(labels: List[str]) -> bool:
     return False
 
 
+# ---------- Doctor search (F7) ----------
+
+
 def doctor_search_ready() -> bool:
     """Kroll's doctor search (F7): untick 'Advanced' (with it ticked the typing lands in the Address box and nothing is
     found) and click the main '[Last, First] [.Code] OR [Phone]' box when it can be found. One snapshot per window."""
@@ -785,6 +800,8 @@ def doctor_search_ready() -> bool:
         return True
     return False
 
+
+# ---------- Controls by id, and the Inbound Docs fax list (fax_grid, cached 90 s) ----------
 
 
 def find(auto_id: str = "", class_name: str = "") -> Optional[Any]:
@@ -953,13 +970,15 @@ def _focus_main() -> None:
         top.set_focus()
 
 
+# ---------- Open a fax (Do it): select the row, F2, check, Use to process, Process ----------
+
+
 def _dpi_aware() -> None:
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:  # noqa: BLE001
         pass
-
 
 
 def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
@@ -981,7 +1000,6 @@ def highlighted_rows(rows: List[Dict[str, Any]]) -> List[int]:
         except Exception:  # noqa: BLE001
             continue
     return hits
-
 
 
 LAST_SELECT_NOTE = ""
@@ -1414,6 +1432,9 @@ def open_fax_as_prescription(row: Dict[str, Any], log=print) -> Dict[str, Any]:
     if wait_for(class_name=DROPOFF_CLASS, timeout=20) is None:
         return fail("dropoff", "the Rx Dropoff Form did not open - check Kroll before trying again")
     return {"ok": True, "step": "dropoff-open"}
+
+
+# ---------- Command line ----------
 
 
 def main() -> int:

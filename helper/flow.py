@@ -1,37 +1,33 @@
 """
-flow.py - PharmFlow AI: the ONE program that runs on the pharmacy server PC.
+flow.py - the PharmFlow agent on the pharmacy's Kroll SERVER (one per pharmacy, Windows task "PharmFlow Agent").
 
-Everything the server side needs lives in this file:
-  * Kroll SQL poller (READ-ONLY): PendingNewRx + patient / prescriber / drug / plan details
-  * Fax image reader: Kroll ScriptImage -> compressed JPEG -> cloud OCR (Vercel /api/agent-rx)
-  * Cloud sync: offline spool, heartbeat, shadow comparison, DIN hints
-  * Learning (permanent, see learning.db):
-      1. background  - learns the usual sig per drug / prescriber from finished Rx rows in Kroll SQL
-      2. corrections - when staff change what PharmFlow planned (e.g. a wrong sig), the right value is
-                       remembered and used next time; if staff undo an applied lesson it is dropped
+It only ever READS Kroll's SQL database (SELECT ... WITH (NOLOCK)) and talks to the PharmFlow cloud. It never types into
+Kroll; that is workstation_helper.py on the staff PCs.
 
-Commands
---------
-  python flow.py                    run the agent (SHADOW or LIVE per config.ini)
-  python flow.py --test             one connection + one poll, then exit
-  python flow.py --gen-key          print a new random agent API key
-  python flow.py --learning-report  show what has been learned so far
-  python flow.py --requeue-dead N   retry payloads parked after failed uploads (PendingRxId >= N)
-  python flow.py --discover         list tables/columns in the Kroll DB (fix [Schema] mapping)
-  python flow.py --schema-report    write schema_report.txt (columns only, no PHI)
-  python flow.py --find-images      find which table holds the fax images
-  python flow.py --profile TABLE    per-column fill counts (no values)
-  python flow.py --shadow-report    compare what the agent WOULD have done with what staff entered
-  python flow.py --skip-backlog     ignore rows already pending; process only new ones
+What it does, every few seconds
+  1. Inbound faxes: reads Kroll's Inbound Docs, sends every page to the cloud (OCR), and for each prescription fax looks
+     up the patient, the doctor and the drug in Kroll (enrich_fax) so the app can pre-fill the review screen.
+  2. Pending Rx rows (older flow): PendingNewRx rows + their script image -> cloud.
+  3. Hides faxes staff already processed in Kroll; heartbeat; learns sig style / staff corrections; updates itself.
 
-Design notes
-------------
-* Only SELECT statements are ever issued against Kroll.
-* A watermark (highest PendingRxId seen) is kept in SQLite (shadow_queue.db).
-* Patient names / DOBs / addresses are NEVER written to the log file.
-* Cloud pushes are idempotent (server de-duplicates on pending_rx_id + store), so retries are safe.
-* Learning never rewrites quantity, refills, drug or DIN - only a sig, only for the same drug, and only
-  after SIG_APPLY_MIN_HITS identical staff fixes (0 = hints only).
+Map of this file (top to bottom)
+  Paths & constants, Logging, Configuration (AgentConfig), JSON-safe conversion, SQLite state (LocalStore)
+  Automation rules (validate_row ...)          what counts as safe to automate
+  Fax image reader                            Kroll images -> JPEG pages (fax_page_urls: every page of a fax)
+  KrollDB                                     all Kroll SQL: patients, doctors, drugs (search_drugs), Rx history
+  CloudClient                                 every call to the cloud API
+  Learning                                    sig fixes from staff (Learner), safe-fix rules
+  Main agent (PharmFlowAgent)                 the polling loop, self-update
+  Shadow report                               planned vs what staff entered (go-live check)
+  Patient matching                            fax patient -> Kroll patient (DOB, name, address)
+  Sig style learning                          how this pharmacy writes sigs
+  Fax enrichment                              doctor + drug picks: patient history (via Health Canada's generic)
+                                              first, then the pharmacy's usual product (_enrich_drug)
+  Inbound faxes                               Kroll Inbound Docs SQL
+  Command line (main)                         python flow.py --help lists the test/diagnostic commands
+
+Rules: never write to Kroll; never log patient names/DOBs/addresses; cloud pushes are idempotent (safe to retry).
+Tests: helper/tests (run by `pnpm test`, which every deploy runs first).
 """
 
 from __future__ import annotations
@@ -741,7 +737,6 @@ def planned_entry(row: Dict[str, Any]) -> Dict[str, Any]:
         "plan_id": row.get("PrimaryInsurancePlan"),
         "date_created": row.get("DateCreated"),
     }
-
 
 
 # ---------------------------------------------------------------------------
@@ -2156,7 +2151,6 @@ def build_payload(row: Dict[str, Any], cfg: AgentConfig) -> Dict[str, Any]:
     }
 
 
-
 # ---------------------------------------------------------------------------
 # Learning: permanent memory (learning.db). Nothing here is ever deleted automatically.
 # ---------------------------------------------------------------------------
@@ -3123,6 +3117,11 @@ FIELD_COLUMNS = [("pat_id", "rx_pat_id"), ("doc_id", "rx_doc_id"), ("drug_id", "
                  ("qty", "rx_qty"), ("refills", "rx_refills"), ("sig", "rx_sig")]
 
 
+# ---------------------------------------------------------------------------
+# Shadow report: what PharmFlow planned vs what staff entered (the go-live check)
+# ---------------------------------------------------------------------------
+
+
 def field_matches(planned: Dict[str, Any], actual: Dict[str, Any], rx_schema: Dict[str, str]) -> Dict[str, bool]:
     return {p: _norm(p, planned.get(p)) == _norm(p, actual.get(a))
             for p, a in FIELD_COLUMNS if rx_schema.get(a)}
@@ -3220,6 +3219,11 @@ def shadow_report(cfg: AgentConfig, out_path: Path) -> int:
     print(text)
     print(f"Saved to {out_path} (no patient names)")
     return 0 if verdict_ok else 3
+
+
+# ---------------------------------------------------------------------------
+# Patient matching: fax patient -> active Kroll patient (DOB first, else name + address)
+# ---------------------------------------------------------------------------
 
 
 def split_patient_name(full: str) -> Tuple[str, str]:
@@ -3536,6 +3540,11 @@ RECENT_DAYS = 60          # ... and what was typed in the last 60 days counts th
 W_YEAR, W_NOW = 4, 15     # weight = all-time count + 4 x (last 12 months) + 15 x (last 60 days)
 
 
+# ---------------------------------------------------------------------------
+# Sig style learning: how this pharmacy writes sigs (counted in SQL, sent to table sig_style)
+# ---------------------------------------------------------------------------
+
+
 def read_sig_history(cur, rx: Dict[str, str]) -> List[Any]:
     """Every sig the pharmacy ever finished (used at least 5 times), counted inside SQL Server: the whole history, but the last year
     counts more and the last 60 days counts most. Returns (sig, weight, uses_in_last_60_days) triples."""
@@ -3620,6 +3629,13 @@ def learn_sig_style(sigs: List[Any]) -> Dict[str, Any]:
             "common": common,
             "recent": [{"p": k, "n": n} for k, n in sorted(recent_pat.items(), key=lambda kv: -kv[1])[:40]],   # what staff typed in the last 60 days
             "top": [{"p": k, "n": n} for k, n in sorted(pat_counts.items(), key=lambda kv: -kv[1])[:60]]}
+
+
+# ---------------------------------------------------------------------------
+# Fax enrichment: doctor and drug picks for one fax (kroll_enrich)
+# Drug order: the fax DIN if it is a Kroll product, else the patient's own product (by name or by Health Canada's
+# generic), else the product this pharmacy dispenses most. Doses with no single product are split (dose_splits).
+# ---------------------------------------------------------------------------
 
 
 def enrich_fax(db: "KrollDB", script: Dict[str, Any], kp: Dict[str, Any]) -> Dict[str, Any]:
@@ -4143,6 +4159,11 @@ def kroll_match(db: "KrollDB", script: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Inbound faxes: Kroll Inbound Docs (dbo.Mail + attachments), read-only
+# ---------------------------------------------------------------------------
+
+
 def fetch_inbound_faxes(conn, after_mail_id: int = 0, limit: int = 50,
                         since_hours: Optional[float] = None) -> List[Dict[str, Any]]:
     """Inbound fax list (Kroll "Inbound Docs"): dbo.Mail rows with MessageType 19 from the fax service (SRFax),
@@ -4205,6 +4226,11 @@ def load_mail_attachment_bytes(conn, content_id: Any) -> Optional[bytes]:
     if best is None or len(best) < 32:
         return None
     return _decode_content(best, comp)
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
 
 
 def main(argv: Optional[List[str]] = None) -> int:
