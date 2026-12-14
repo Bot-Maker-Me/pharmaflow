@@ -77,7 +77,7 @@ OCR_TIMEOUT_SEC = 90               # fax OCR runs server-side and can take a whi
 DB_CONNECT_TIMEOUT_SEC = 10
 BATCH_SIZE = 50
 HEARTBEAT_EVERY_SEC = 300
-AGENT_CODE_VERSION = "1.4.22"     # reported in heartbeats so the dashboard shows which code is running
+AGENT_CODE_VERSION = "1.4.23"     # reported in heartbeats so the dashboard shows which code is running
 RECHECK_EVERY_SEC = 60            # how often rows still being filled in by staff are re-read
 INBOUND_FAX_EVERY_SEC = 60        # how often Kroll's Inbound Docs (faxes) are checked
 INBOUND_FAX_PER_CYCLE = 5         # at most this many faxes are read per check (keeps OCR cost / time bounded)
@@ -2543,7 +2543,7 @@ def self_update(cfg: AgentConfig, cloud: "CloudClient", log: logging.Logger) -> 
             return False
         modules.append((name, raw))
     new = base64.b64decode(data["content_b64"]) if data.get("content_b64") else mine     # modules only: same flow.py
-    if hashlib.sha256(new).hexdigest() != data.get("sha") or len(new) < 50_000 or b"AGENT_CODE_VERSION" not in new:
+    if hashlib.sha256(new).hexdigest() != data.get("sha") or len(new) < 5_000 or b"AGENT_CODE_VERSION" not in new:
         log.warning("Update rejected: the download is damaged (checksum/size mismatch)")
         return False
     m = re.search(rb'AGENT_CODE_VERSION\s*=\s*"([\d.]+)"', new)

@@ -116,7 +116,7 @@ class SelfUpdate(unittest.TestCase):
         self.me.write_bytes(self.old)
         (self.dir / "kroll_sql.py").write_bytes(b"OLD = 1\n")
         (self.dir / "kroll_sql.prev.py").write_bytes(b"ignored backup\n")
-        self.new = b'AGENT_CODE_VERSION = "99.0.0"\n' + b"#" * 60_000
+        self.new = b'AGENT_CODE_VERSION = "99.0.0"\n' + b"#" * 6_000
 
     def run_update(self, selfcheck_ok, modules):
         body = {"update": True, "sha": self.sha(self.new), "content_b64": self.b64(self.new).decode(),
