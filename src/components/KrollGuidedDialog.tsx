@@ -33,13 +33,13 @@ const STEPS: StepDef[] = [
   {
     id: "doctor",
     title: "2. Set the doctor",
-    hint: "Types the licence number in the Doctor box (F7). Check the doctor's name in Kroll.",
+    hint: "Searches the doctor by licence (F7, #licence), picks the doctor and presses Enter. Check the doctor's name in Kroll.",
     value: (s) => s.prescriber.license_number,
   },
   {
     id: "history",
     title: "3. Find the drug in the patient's history",
-    hint: "Ctrl+Shift+F3, types the drug name, and if the patient has taken it, copies it with Y. If it is not there, use the next step.",
+    hint: "Shift+F3, types the drug name, and if the patient has taken it, picks it (the most recent) and presses Enter. If it is not there, use the next step.",
     value: (s) => drugNameTerm(s.medications[0]),
   },
   {

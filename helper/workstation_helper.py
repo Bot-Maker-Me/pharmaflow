@@ -71,7 +71,7 @@ except Exception:
     pyautogui = None
     pyperclip = None
 
-VERSION = "1.5.29"
+VERSION = "1.5.30"
 DEFAULT_PORT = 48120
 DEFAULT_HOST = "127.0.0.1"
 TARGET_SYSTEMS = ("KROLL", "PROPELRX", "WINRX")
@@ -485,28 +485,29 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 return "!Nothing typed: Kroll is still on the patient profile. Press Enter there, then press this step again."
         except Exception:  # noqa: BLE001
             pass
-        t.hotkey("ctrl", "shift", "f3")            # search the patient's Rx history (staff shortcut)
+        t.hotkey("shift", "f3")                   # the patient's Rx history (Shift+F3 in Kroll)
         if not SETTINGS.dry_run:
             time.sleep(1.2)
         t.paste(data["drug_name"])
         t.press("enter")
         if not SETTINGS.dry_run:
-            time.sleep(1.2)
+            time.sleep(1.5)
         n = None
         try:
             import kroll_driver
             n = kroll_driver.patient_hits()
         except Exception:  # noqa: BLE001
             pass
-        if n == 1:
-            t.press("y")                          # copy this Rx
-            return "Drug found in the patient's history and copied with Y. Check it in Kroll."
-        if n is not None and n > 1:
-            return f"!{n} Rxs for this drug in the history. Select the right one and press Y (Enter if it is not there)."
         if n == 0:
             return "This drug is not in the patient's history. Use the next step (New drug)."
-        return ("!History opened and searched. If the drug is listed select it and press Y; "
-                "if not, use the next step (New drug).")
+        # Listed (or Kroll shows no counter on this screen): the top row is the patient's latest Rx of it; Enter picks it.
+        t.press("enter")
+        if not SETTINGS.dry_run:
+            time.sleep(1.0)
+        if n is not None and n > 1:
+            return (f"Drug picked from the patient's history (the top one of {n} Rxs, the most recent) and Enter pressed. "
+                    "Check it in Kroll.")
+        return "Drug picked from the patient's history and Enter pressed. Check it in Kroll."
     if step == "doctor":
         try:
             import kroll_driver
@@ -563,16 +564,25 @@ def _kroll_step(t: Typist, step: str, data: dict) -> str:
                 n = None
             if n:
                 break
-        if n is not None and n > 1:
-            return (f"!Kroll lists {n} doctors with this licence (often the same doctor entered twice). "
-                    "Pick the right one (the fuller name and address) and press Enter.")
         if n == 0:
             return "!Kroll found no doctor with this licence. Search for the doctor yourself."
-        if n == 1 and not SETTINGS.dry_run:
-            t.press("enter")                      # one doctor listed: Enter again to pick it and go on to the next step
-            time.sleep(0.8)
-            return "Doctor set from the licence number. Check the doctor name in Kroll."
-        return "!Doctor searched from the licence number. Press Enter on the doctor in Kroll to pick it, then go on."
+        if SETTINGS.dry_run:
+            return "Doctor searched from the licence number."
+        # Listed: pick the top doctor (a #licence search lists only doctors with THIS licence: the same doctor, sometimes
+        # entered twice) and go on. Kroll may need a second Enter (the doctor's address / location list): once more if the
+        # search list is still up.
+        t.press("enter")
+        time.sleep(1.0)
+        try:
+            if kroll_driver is not None and kroll_driver.patient_hits():
+                t.press("enter")
+                time.sleep(0.8)
+        except Exception:  # noqa: BLE001
+            pass
+        if n is not None and n > 1:
+            return (f"Doctor set from the licence number (Kroll listed {n} with this licence, the same doctor entered more than once: "
+                    "the top one was picked). Check the doctor name in Kroll.")
+        return "Doctor set from the licence number. Check the doctor name in Kroll."
     if step == "drug":
         t.press("f5")
         t.paste(data["drug_name"])
